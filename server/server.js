@@ -1225,13 +1225,19 @@ app.post("/api/retrieve", async (req, res) => {
 // curated list below covers the handwritten questions (defined in
 // test/eval.js) and stays useful when fixtures are absent.
 app.get("/api/questions", async (req, res) => {
+  // Shown as cards on the empty conversation screen; the groups below are
+  // listed under them.
+  const featured = [
+    "Fasse den Brief 18494 zusammen.",
+    "Welche Briefe schrieb Kaspar Olevian an Heinrich Bullinger?",
+    "Welches Ereignis wird in den Briefen am häufigsten thematisiert?",
+    "Welche Briefe enthalten die schärfste Polemik?",
+  ];
   const groups = [
     {
-      // Daniel Degen's research questions (2026-09-04) — archive-level
-      // questions the one-shot path cannot answer; the UI switches to the
-      // agent for this group.
-      title: "Archivfragen (Agent-Modus)",
-      agent: true,
+      // Daniel Degen's research questions (2026-09-04, plus emotions and
+      // Polemik) — archive-level questions the one-shot path cannot answer.
+      title: "Archivfragen",
       questions: [
         "Welche Briefe behandeln Nachrichten aus dem Ausland (von Deutschland aus gesehen)?",
         "Welches Ereignis wird in den Briefen am häufigsten thematisiert?",
@@ -1239,6 +1245,8 @@ app.get("/api/questions", async (req, res) => {
         "Suche Briefe, die von Frauen geschrieben wurden",
         "Suche Briefe, deren Regesten unvollständige Sätze enthalten",
         "Welche Briefautoren sind mehr auf konfessionelle (religiöse) Versöhnung und Ausgleich bedacht als auf Abgrenzung?",
+        "Welche Emotionen werden in den Briefen thematisiert? a) Analysiere die Schlagworte. b) Analysiere die Regesten.",
+        "Welche Briefe enthalten die schärfste Polemik?",
       ],
     },
     {
@@ -1268,7 +1276,7 @@ app.get("/api/questions", async (req, res) => {
   } catch {
     /* fixtures not built — curated group alone */
   }
-  res.json({ groups });
+  res.json({ featured, groups });
 });
 
 // Agentic path (server/agent.js): the model drives deterministic tools —
