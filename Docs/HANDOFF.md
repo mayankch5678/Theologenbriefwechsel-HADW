@@ -3,6 +3,10 @@
 **For:** Mayank · **From:** Zonghan · **Date:** 2026-08-31
 **Baseline:** your prototype as of commit `0628404` and your handoff notes of 2026-08-14.
 
+> Historical record of the `eval-harness` branch as of 2026-08-31. Agent mode,
+> `classify_letters` and the Netways provider came later; for the current state see
+> `README.md` and `CLAUDE.md`.
+
 This document covers everything that happened on the `eval-harness` branch:
 what was built, how retrieval works now, the measured numbers, how to run
 and re-run everything, and what is deliberately left open.
