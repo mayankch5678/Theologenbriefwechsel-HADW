@@ -1,0 +1,12 @@
+# Only server/, public/, scripts/, test/ (without fixtures) and the package
+# files go into the image; data and secrets never do.
+*
+!package.json
+!package-lock.json
+!server/
+!public/
+!scripts/
+!test/
+test/fixtures/
+test/*.md
+test/*results*.json

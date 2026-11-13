@@ -10,7 +10,9 @@ you find a contradiction, fix the wrong one rather than adding a note.
 Working prototype on branch `agent-tools`; `main` stops at the eval-harness merge
 (`978eb5b`) and is 24 commits behind. All of Daniel Degen's test questions are answered
 in agent mode, and the chatbot was presented at the 2026-10-01 conference with the
-recording in `Demo/`. Next phase: deployment as a real service (see Open items).
+recording in `Demo/`. Deployment as a public service at https://thbw.hadw-bw.de/chat is
+prepared on `deploy-prep` (public-only data build, Netways for everything, abuse limits,
+Docker, nginx, refresh script; `Docs/DEPLOYMENT.md`); see Open items for what is left.
 
 ## Running and checking a change
 
@@ -21,7 +23,19 @@ EMBED_PROVIDER=netways npm start  # query embeddings from Netways, no local Olla
 curl -s localhost:5055/api/health # letters, retrievable, chunks, rerank, chatModel, llmProvider, embedModel
 ```
 
-Expected health on the current data: `letters` 36721, `retrievable` 22812, `chunks` 16843.
+Expected health on the current data: `letters` 36721, `retrievable` 22812, `chunks` 16843
+(on a public-only build: `letters` 22812, `publicOnly` true, `data.publicCheck.ok` true).
+
+```bash
+npm test                          # unit tests: abuse limits, classify cap, log modes, masking, vector reuse
+PUBLIC_ONLY=1 DATA_DIR=/tmp/pub npm run build:corpus   # public-only build (then build:index / build:chunks
+                                                       # with EMBED_REUSE_FROM=data, carryOver.js, check:public)
+DATA_ROOT=/tmp/thbw REUSE_FROM=data scripts/refresh-data.sh --no-activate   # the same, all steps checked
+```
+
+Rate limits and the classify cap are off unless `NODE_ENV=production` (or the variables)
+turn them on, so the evals run unthrottled locally. A server started with
+`NODE_ENV=production` limits `/api/*` POSTs to 20 per client per 10 min.
 
 - Retrieval change: `npm run eval` (seconds, no chat-model calls). Hard assertions must
   pass. `test/baseline.json` was recorded with the rerank sidecar running; without it
@@ -29,7 +43,8 @@ Expected health on the current data: `letters` 36721, `retrievable` 22812, `chun
   Start the sidecar (`uv run --project rerank python rerank/server.py`) before comparing.
 - Generation change: `npm run eval:full`, then read `test/review-latest.md`.
 - Agent change: `npm run eval:agent` (or `-- --only=<id>`), then read
-  `test/agent-review-latest.md`. Questions that need a full-archive `classify_letters`
+  `test/agent-review-latest.md`. On Netways a run takes about 20 minutes (rate
+  window, see Open items); `EVAL_OUT_DIR` keeps the committed review file untouched. Questions that need a full-archive `classify_letters`
   run are only fast when the matching cache exists in `data/classify/`.
 - `data/` is gitignored apart from `places.json`, `.gitkeep` and the index `*.meta.json`
   files. A fresh clone must run `build:corpus` and `build:index` (README, Setup) and has
@@ -42,7 +57,14 @@ Expected health on the current data: `letters` 36721, `retrievable` 22812, `chun
 | Retrieval paths, thresholds, chat prompt, guards, HTTP routes | `server/server.js` (tunables at the top, all env-overridable) |
 | Agent tools, agent system prompt, fixed criteria for Q1 / Q7 / Polemik | `server/agent.js` |
 | `classify_letters`: batching, cache reuse, background jobs, 429 handling | `server/classify.js` |
-| Providers, models, thinking settings, batch pool | `server/llm.js`; variables in `.env.example` |
+| Providers, models, thinking settings, batch pool, 429 retries | `server/llm.js`; variables in `.env.example` |
+| Embedding and rerank providers | `server/embed.js`, `server/rerank.js` |
+| Rate limits, concurrency cap, request size limits | `server/abuse.js` |
+| Agent log modes | `server/agentLog.js` (`AGENT_LOG`, `LOG_DIR`) |
+| Data dir, `.env` loading, production switches | `server/config.js` |
+| Public-only build, masking of non-public references, the check | `scripts/buildCorpus.js`, `scripts/publicData.js`, `scripts/checkPublicData.js` |
+| Vector reuse of the index builds | `scripts/vectorStore.js` |
+| Deployment, data refresh | `Dockerfile`, `compose.yaml`, `deploy/nginx-chat.conf`, `scripts/refresh-data.sh`, `Docs/DEPLOYMENT.md` |
 | Corpus fields | `scripts/buildCorpus.js`, then `npm run build:corpus` (rebuild the index only if the embedded `text` changes) |
 | Agent eval questions | `test/agentEval.js` |
 
@@ -68,7 +90,9 @@ Expected health on the current data: `letters` 36721, `retrievable` 22812, `chun
   or agent-tool change.
 - An answer may cite only ids a tool or retrieval result contained (citation guard, one
   corrective retry). Do not loosen the prompts: a plausible wrong answer is worse than none.
-- `data/corpus.jsonl` holds the `intern` letters in cleartext. Do not copy it anywhere.
+- `data/corpus.jsonl` holds the `intern` letters in cleartext. Do not copy it anywhere. The
+  public service runs only on a `PUBLIC_ONLY=1` build that `scripts/checkPublicData.js`
+  passed (the refresh script does both); never point it at `data/`.
 - Generation and `classify_letters` send public letter text to the cloud provider in use
   (DeepSeek, Zhipu or Netways).
 - Keys live in `.env` (gitignored). The DeepSeek, Zhipu and Netways keys used during
@@ -85,15 +109,18 @@ Expected health on the current data: `letters` 36721, `retrievable` 22812, `chun
 
 ## Open items
 
-- **Deployment.** Daniel wants the chatbot as a hosted service that feels like an agent
-  product. Not designed yet. Today there is no auth, CORS is open, answers are not
-  streamed, and the corpus file on disk contains `intern` letters.
+- **Deployment.** Prepared on `deploy-prep` (`Docs/DEPLOYMENT.md`): public-only data,
+  Netways for chat, batch, embeddings and rerank, abuse limits, no CORS in production,
+  Docker image, nginx `/chat/`, refresh script. Not yet on the server; the server admin
+  must install Docker/compose, the nginx snippet and the data dir.
 - **Key rotation** before deployment (see Guard rails).
 - **Merge `agent-tools` into `main`.**
-- **Netways rate limit.** Full-archive classify speed depends on the account's limits
-  per model; they are configurable in the Netways portal (Global Rate Limits).
-- **Rerank in deployment.** The sidecar is optional and needs a ~2 GB model. Netways also
-  offers `bge-reranker-v2-m3`; the code does not call it.
+- **Netways rate limit.** Measured 2026-11-13: Qwen about 33,000 prompt tokens a minute,
+  then 429 until the minute is over; bge-m3 about 10,000 tokens a minute; rerank no limit
+  seen. Agent runs of three or more steps wait for the next minute. Configurable in the
+  Netways portal (Global Rate Limits); should be raised before going public.
+- **Rerank in deployment.** `RERANK_PROVIDER=netways` calls Netways' `bge-reranker-v2-m3`
+  (scores within 0.001 of the sidecar, identical eval); production needs no sidecar.
 - **Content questions without tags remain weak.** In the retrieval eval of 2026-11-13,
   `gen_inhalt_traum` reached 21% recall (15% on untagged letters) and `gen_inhalt_gicht`
   62%.

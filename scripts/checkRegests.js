@@ -16,12 +16,8 @@ import { createLlm, createBatchPool } from "../server/llm.js";
 import { readFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { DATA_DIR } from "../server/config.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, "..", "data");
-const ENV_FILE = path.join(__dirname, "..", ".env");
-if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
 const OUT = path.join(DATA_DIR, "regest-check.jsonl");
 const llm = createLlm({ role: "batch" });
@@ -84,7 +80,8 @@ async function main() {
     const llm = pool[llmIdx % pool.length];
     const user = rs.map((r) => `### Brief ${r.id}\n${r.regest}`).join("\n\n");
     let lastErr;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // 429s (Netways rate window, up to a minute) are waited out; other errors get 3 attempts.
+    for (let attempt = 0; attempt < 10; attempt++) {
       try {
         const completion = await llm.client.chat.completions.create({
           ...llm.extra,
@@ -106,7 +103,8 @@ async function main() {
         return out;
       } catch (err) {
         lastErr = err;
-        await new Promise((res) => setTimeout(res, 1500 * (attempt + 1)));
+        if (err?.status !== 429 && attempt >= 2) break;
+        await new Promise((res) => setTimeout(res, err?.status === 429 ? Math.min(15000, 2000 * 2 ** attempt) : 1500 * (attempt + 1)));
       }
     }
     throw lastErr;

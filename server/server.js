@@ -1,38 +1,34 @@
 // Hybrid RAG API for the ThBw correspondence archive.
-// Retrieval: brute-force cosine similarity over locally computed embeddings
-// (embedding model runs locally via Ollama — bge-m3 is small enough for
-// 8GB of unified memory).
-// Generation: DeepSeek API (deepseek-flash) — the retrieved context and
-// question are sent to DeepSeek's cloud endpoint to produce the answer.
+// Retrieval: brute-force cosine similarity over bge-m3 embeddings (query
+// vectors from local Ollama or Netways, server/embed.js).
+// Generation: the provider from server/llm.js (Netways Qwen in production,
+// DeepSeek by default in development) — the retrieved context and the
+// question are sent to it to produce the answer.
 // Every answer is grounded in retrieved letters and returns their source
 // citations (thbw.hadw-bw.de URL + regest/CMIF excerpt) so a researcher can
 // trace back to and cross-check the original archive record.
 
+import { DATA_DIR, PUBLIC_ONLY, PRODUCTION, ROOT } from "./config.js";
 import express from "express";
 import cors from "cors";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
+import { CLASSIFY_PUBLIC_MAX } from "./classify.js";
 import { createLlm } from "./llm.js";
+import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
+import { createReranker } from "./rerank.js";
+import { createAbuseGuard } from "./abuse.js";
+import { AGENT_LOG, AGENT_LOG_FILE, logAgentRun } from "./agentLog.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, "..", "data");
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
-const ENV_FILE = path.join(__dirname, "..", ".env");
 
-if (existsSync(ENV_FILE)) {
-  process.loadEnvFile(ENV_FILE);
-}
-
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
 // EMBED_PROVIDER=netways embeds queries with Netways' hosted BAAI/bge-m3,
-// the same model the index was built with (cosine 0.9999 against stored
-// vectors, measured 2026-09-28), so no local Ollama and no index rebuild.
-const EMBED_PROVIDER = process.env.EMBED_PROVIDER || "ollama";
-const EMBED_MODEL = process.env.EMBED_MODEL || (EMBED_PROVIDER === "netways" ? "BAAI/bge-m3" : "bge-m3");
-const NETWAYS_EMBED_URL = process.env.NETWAYS_EMBED_URL || "https://api.ai.nws.netways.de/v1/embeddings";
+// the same model the index was built with (server/embed.js), so no local
+// Ollama and no index rebuild.
 const llm = createLlm();
 const CHAT_MODEL = llm.model;
 const TOP_K = Number(process.env.TOP_K || 30); // embedding-only fallback path
@@ -55,7 +51,8 @@ const CHUNK_EXTRA_K = Number(process.env.CHUNK_EXTRA_K || 10); // letters chunks
 // index). Real content questions top out at 0.59–0.64, so 0.6 restores the
 // refusal but leaves the chunk layer contributing only for strong matches.
 const CHUNK_MIN_SCORE = Number(process.env.CHUNK_MIN_SCORE || 0.6);
-// Optional cross-encoder rerank sidecar (rerank/server.py). When reachable,
+// Optional cross-encoder rerank (server/rerank.js: the rerank/server.py
+// sidecar, or Netways with RERANK_PROVIDER=netways). When available,
 // embedding-only extras are re-scored against the question and those below
 // RERANK_MIN are dropped — the residual precision drain after the keyword
 // fixes. Keyword-backed hits (curated tags, names, dates) are never dropped.
@@ -65,7 +62,7 @@ const CHUNK_MIN_SCORE = Number(process.env.CHUNK_MIN_SCORE || 0.6);
 // cross-encoder rates irrelevant while keeping the extras it endorses — the
 // tag-derived gold cannot see the value of untagged-but-relevant letters,
 // so the threshold deliberately stops short of dropping everything.
-const RERANK_URL = process.env.RERANK_URL || "http://127.0.0.1:5056";
+const reranker = createReranker();
 const RERANK_MIN = Number(process.env.RERANK_MIN || 0.3);
 const RERANK_MAX_DOCS = Number(process.env.RERANK_MAX_DOCS || 80);
 // The keyword path returns every match, but the prompt can't: a broad subject
@@ -118,6 +115,17 @@ let chunkVectors = null;
 let chunkNorms = null;
 let chunkDim = 0;
 let rerankEnabled = false;
+// What the data dir says about itself (corpus.meta.json from build:corpus,
+// public-check.json from scripts/checkPublicData.js), for the guard and health.
+let dataInfo = {};
+
+async function loadDataInfo() {
+  const read = async (name) => {
+    const file = path.join(DATA_DIR, name);
+    return existsSync(file) ? JSON.parse(await readFile(file, "utf8")) : null;
+  };
+  dataInfo = { corpus: await read("corpus.meta.json"), check: await read("public-check.json") };
+}
 
 // Case- and punctuation-insensitive form used on both sides of the match.
 function normalize(s) {
@@ -225,6 +233,18 @@ function indexRegestWords(i, text) {
 async function loadIndex() {
   const raw = await readFile(path.join(DATA_DIR, "corpus.jsonl"), "utf8");
   records = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  // The public service must not even hold intern letters (PUBLIC_ONLY=1
+  // build, checked by scripts/checkPublicData.js); refuse a data dir that does.
+  if (PUBLIC_ONLY) {
+    const notOffen = records.filter((r) => r.sichtbar !== "offen").length;
+    if (!dataInfo.corpus?.publicOnly || notOffen) {
+      throw new Error(
+        `PUBLIC_ONLY=1 but ${DATA_DIR} is not a public-only build ` +
+          `(corpus.meta.json publicOnly=${dataInfo.corpus?.publicOnly}, ${notOffen} records not offen). ` +
+          `Build it with PUBLIC_ONLY=1 (scripts/refresh-data.sh).`
+      );
+    }
+  }
 
   publicIndices = [];
   subjectIndex = new Map();
@@ -314,34 +334,26 @@ async function loadChunkIndex() {
 }
 
 async function probeRerank() {
-  try {
-    const res = await fetch(`${RERANK_URL}/health`, { signal: AbortSignal.timeout(2000) });
-    rerankEnabled = res.ok;
-  } catch {
-    rerankEnabled = false;
-  }
-  console.log(rerankEnabled ? `Rerank sidecar reachable at ${RERANK_URL}.` : "Rerank sidecar not running — skipping rerank.");
+  const reachable = await reranker.probe();
+  // Netways is a remote service: a network blip during startup must not turn
+  // rerank off for the life of the process (seen 2026-11-13: "fetch failed").
+  // Each query already falls back to no rerank when its call fails. A local
+  // sidecar that is not running stays off.
+  rerankEnabled = reachable || reranker.provider === "netways";
+  console.log(
+    reachable
+      ? `Rerank: ${reranker.label} (RERANK_MIN ${RERANK_MIN}).`
+      : reranker.provider === "off"
+        ? "Rerank off (RERANK_PROVIDER=off)."
+        : reranker.provider === "netways"
+          ? `Rerank: ${reranker.label} did not answer the startup probe; it stays on and each query falls back without it on failure.`
+          : `Rerank (${reranker.label}) not reachable — skipping rerank.`
+  );
 }
 
+// Waits up to 20 s for a Netways 429 window to clear (server/embed.js).
 async function embedQuery(text) {
-  if (EMBED_PROVIDER === "netways") {
-    const res = await fetch(NETWAYS_EMBED_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.NETWAYS_API_KEY}` },
-      body: JSON.stringify({ model: EMBED_MODEL, input: text }),
-    });
-    if (!res.ok) throw new Error(`Netways embed failed: ${res.status} ${await res.text()}`);
-    const data = await res.json();
-    return data.data[0].embedding;
-  }
-  const res = await fetch(`${OLLAMA_URL}/api/embed`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: EMBED_MODEL, input: text }),
-  });
-  if (!res.ok) throw new Error(`Ollama embed failed: ${res.status} ${await res.text()}`);
-  const data = await res.json();
-  return data.embeddings[0];
+  return (await embedTexts([text], { maxWaitMs: 20000, timeoutMs: 30000 }))[0];
 }
 
 // Scores exactly the candidate records handed in and returns them ranked by
@@ -412,14 +424,7 @@ async function applyRerank(query, hits) {
   }));
   let scores;
   try {
-    const res = await fetch(`${RERANK_URL}/rerank`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, docs }),
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) throw new Error(`rerank ${res.status}`);
-    scores = new Map((await res.json()).scores.map((s) => [s.id, s.score]));
+    scores = await reranker.score(query, docs);
   } catch (err) {
     console.warn("Rerank failed, continuing without:", err.message);
     return { hits, reranked: false, dropped: 0 };
@@ -1045,9 +1050,27 @@ async function generateAnswer(question, context, allowedIds, evidenceIds = [], h
   return { answer, citationRetry, refusalRetry };
 }
 
+// Behind nginx the socket address is the proxy's; only with TRUST_PROXY set
+// to the proxy's address (Express "trust proxy": loopback, uniquelocal, IPs,
+// subnets, or a hop count) is the client taken from X-Forwarded-For. Unset,
+// the header is ignored, so a client cannot pick its own rate-limit bucket.
+function trustProxy() {
+  const v = (process.env.TRUST_PROXY || "").trim();
+  if (!v || v === "false" || v === "0") return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v === "true" ? true : v;
+}
+
+const guard = createAbuseGuard();
 const app = express();
-app.use(cors());
-app.use(express.json());
+app.disable("x-powered-by");
+app.set("trust proxy", trustProxy());
+// The public service is same-origin (the UI and the API are both under
+// /chat), so it sends no CORS headers; local development keeps them open.
+if (!PRODUCTION) app.use(cors());
+app.use(express.json({ limit: process.env.BODY_LIMIT || "512kb" }));
+app.use(guard.bodyErrors);
+app.use(guard.middleware);
 app.use(express.static(PUBLIC_DIR));
 
 app.post("/api/chat", async (req, res) => {
@@ -1321,6 +1344,9 @@ app.get("/api/agent/jobs", (req, res) => {
   res.json({ jobs: agent ? agent.jobs() : [] });
 });
 
+// For monitoring: answers only once the indexes are loaded (the server
+// listens after loading), costs no model call. `data.release` is the name of
+// the data dir in use (the release a `current` symlink points to).
 app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
@@ -1330,12 +1356,37 @@ app.get("/api/health", (req, res) => {
     subjects: subjectIndex.size,
     chunks: chunks.length,
     rerank: rerankEnabled,
+    rerankProvider: reranker.provider,
     chatModel: CHAT_MODEL,
     llmProvider: llm.provider,
+    batchProvider: process.env.LLM_BATCH_PROVIDER || "every provider with a key",
+    embedProvider: EMBED_PROVIDER,
     embedModel: EMBED_MODEL,
+    publicOnly: PUBLIC_ONLY,
+    data: {
+      release: DATA_RELEASE,
+      builtAt: dataInfo.corpus?.builtAt || null,
+      publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
+    },
+    classifyPublicMax: Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "off",
+    agentLog: AGENT_LOG,
+    limits: guard.stats(),
+    version: APP_VERSION,
+    uptimeS: Math.round(process.uptime()),
   });
 });
 
+if (!existsSync(path.join(DATA_DIR, "corpus.jsonl"))) {
+  console.error(
+    `No corpus.jsonl in ${DATA_DIR}. Build one with npm run build:corpus (development) ` +
+      `or scripts/refresh-data.sh (deployment, see Docs/DEPLOYMENT.md).`
+  );
+  process.exit(1);
+}
+const DATA_RELEASE = path.basename(realpathSync(DATA_DIR));
+const APP_VERSION = process.env.APP_VERSION || JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
+
+await loadDataInfo();
 await loadIndex();
 await loadChunkIndex();
 await probeRerank();
@@ -1350,8 +1401,30 @@ agent = await createAgent({
   extra: llm.extra,
   extractCitedIds,
   normalize,
+  log: logAgentRun,
 });
 console.log(`Agent tools ready: ${Object.keys(agent.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
+console.log(`Data: ${DATA_DIR}${PUBLIC_ONLY ? " (public-only build, checked at startup)" : ""}.`);
+const limits = guard.stats();
+console.log(
+  `Limits: questions ${limits.rateLimit}, retrieve ${limits.retrieveLimit}, ` +
+    `agent runs ${limits.agentRuns.max ?? "unlimited"} at once, messages up to ${limits.maxMessageChars} chars.`
+);
+console.log(`classify_letters: ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? `at most ${CLASSIFY_PUBLIC_MAX} uncached regests per call` : "no cap"}.`);
+console.log(`Agent log: ${AGENT_LOG}${AGENT_LOG === "off" ? "" : ` -> ${AGENT_LOG_FILE}`}.`);
+if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
+// Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
+// for development only (decided 2026-11).
+if (PRODUCTION) {
+  const batch = (process.env.LLM_BATCH_PROVIDER || "").toLowerCase();
+  const off = [
+    llm.provider !== "netways" && `LLM_PROVIDER=${llm.provider}`,
+    batch !== "netways" && `LLM_BATCH_PROVIDER=${batch || "(unset: every provider with a key)"}`,
+    EMBED_PROVIDER !== "netways" && `EMBED_PROVIDER=${EMBED_PROVIDER}`,
+  ].filter(Boolean);
+  if (off.length) console.warn(`WARNING: production should use Netways for everything; set ${off.join(", ")} to netways.`);
+}
+if (PRODUCTION && !trustProxy()) console.warn("WARNING: TRUST_PROXY is not set; behind a proxy every visitor shares one rate-limit bucket.");
 app.listen(PORT, () => {
   console.log(`ThBw RAG chatbot running at http://localhost:${PORT}`);
 });

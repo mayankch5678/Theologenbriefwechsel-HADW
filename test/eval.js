@@ -44,9 +44,13 @@ const FULL = process.argv.includes("--full");
 // chat model runs at temperature 0.3, so a single green run proves less
 // than it looks; this is the cheap stability smoke test.
 const REPEAT = Math.max(1, Number((process.argv.find((a) => a.startsWith("--repeat=")) || "--repeat=1").split("=")[1]));
+// FIXTURES_DIR: gold sets from another place (scripts/refresh-data.sh builds
+// them per refresh); EVAL_OUT_DIR: where results and the review sheet go.
+const FIXTURES_DIR = process.env.FIXTURES_DIR ? path.resolve(process.env.FIXTURES_DIR) : path.join(__dirname, "fixtures");
+const OUT_DIR = process.env.EVAL_OUT_DIR ? path.resolve(process.env.EVAL_OUT_DIR) : __dirname;
 const BASELINE_FILE = path.join(__dirname, "baseline.json");
-const RESULTS_FILE = path.join(__dirname, "results-latest.json");
-const REVIEW_FILE = path.join(__dirname, "review-latest.md");
+const RESULTS_FILE = path.join(OUT_DIR, "results-latest.json");
+const REVIEW_FILE = path.join(OUT_DIR, "review-latest.md");
 
 // ---------------------------------------------------------------------------
 // Handwritten questions.
@@ -133,7 +137,7 @@ const QUESTIONS = [
 // ---------------------------------------------------------------------------
 
 async function loadFixtures() {
-  const dir = path.join(__dirname, "fixtures");
+  const dir = FIXTURES_DIR;
   const fixtures = {};
   let generated = [];
   let files;

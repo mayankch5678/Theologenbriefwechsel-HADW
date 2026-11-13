@@ -1,5 +1,11 @@
 node_modules/
 .env
+.env.*
+!.env.example
+!.env.production.example
+# Local compose volumes (compose.yaml defaults)
+deploy-data/
+deploy-logs/
 
 # Generated artefacts — rebuild with `npm run build:corpus` / `npm run build:index`.
 data/embeddings.bin

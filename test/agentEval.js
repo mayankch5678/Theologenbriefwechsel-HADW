@@ -21,14 +21,19 @@
 //   npm run eval:agent -- --only=q4_frauen
 
 import { readFile, writeFile } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE_URL = process.env.EVAL_BASE_URL || "http://localhost:5055";
 const ONLY = process.argv.find((a) => a.startsWith("--only="))?.split("=")[1];
-const RESULTS_FILE = path.join(__dirname, "agent-results-latest.json");
-const REVIEW_FILE = path.join(__dirname, "agent-review-latest.md");
+// FIXTURES_DIR: gold sets from another place; EVAL_OUT_DIR: where results
+// and the review sheet go (default test/, where the last reviewed run is kept).
+const FIXTURES_DIR = process.env.FIXTURES_DIR ? path.resolve(process.env.FIXTURES_DIR) : path.join(__dirname, "fixtures");
+const OUT_DIR = process.env.EVAL_OUT_DIR ? path.resolve(process.env.EVAL_OUT_DIR) : __dirname;
+const RESULTS_FILE = path.join(OUT_DIR, "agent-results-latest.json");
+const REVIEW_FILE = path.join(OUT_DIR, "agent-review-latest.md");
 
 const QUESTIONS = [
   // --- Daniel Degen, 2026-09-04 -------------------------------------------
@@ -146,7 +151,7 @@ async function loadFixtures() {
   const out = {};
   for (const name of ["heidelberg_katechismus", "olevian_an_bullinger", "jahr_1563"]) {
     try {
-      out[name] = JSON.parse(await readFile(path.join(__dirname, "fixtures", `${name}.json`), "utf8"));
+      out[name] = JSON.parse(await readFile(path.join(FIXTURES_DIR, `${name}.json`), "utf8"));
     } catch {
       /* fixture missing — goldFixture checks are skipped */
     }
@@ -163,15 +168,36 @@ const idsIn = (text) => {
   return [...ids];
 };
 
-async function ask(text) {
-  const res = await fetch(`${BASE_URL}/api/agent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message: text }),
+// node:http instead of fetch: fetch gives up when no response headers come
+// within 300 s, and an agent run that waits out Netways rate windows can take
+// longer (q1_ausland on Qwen, 2026-11-13). The run itself is bounded by
+// AGENT_MAX_STEPS; this waits up to 30 minutes.
+function ask(text) {
+  const body = JSON.stringify({ message: text });
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `${BASE_URL}/api/agent`,
+      { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }, timeout: 30 * 60 * 1000 },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (raw += c));
+        res.on("end", () => {
+          let data;
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            return reject(new Error(`${res.statusCode}: ${raw.slice(0, 200)}`));
+          }
+          if (res.statusCode >= 400) return reject(new Error(data.error || String(res.statusCode)));
+          resolve(data);
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("no answer within 30 minutes")));
+    req.on("error", reject);
+    req.end(body);
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
 }
 
 async function main() {
@@ -208,6 +234,10 @@ async function main() {
     if (invented.length) hard.push(`${q.id}: ids not from any tool result: ${invented.join(", ")}`);
 
     // soft checks
+    // A loop that ran out of steps can end on tool-call syntax as text (seen
+    // with DeepSeek on 2026-11-13: "<｜｜DSML｜｜ calls>"); that is no answer.
+    if (!data.answer.trim()) fails.push("empty answer");
+    if (/DSML|<tool_call>|<\|tool|"tool_calls"/.test(data.answer)) fails.push("tool-call markup instead of an answer");
     if (q.expectTools && !q.expectTools.some((t) => tools.includes(t))) fails.push(`expected one of ${q.expectTools.join("/")}, used ${tools.join(",") || "none"}`);
     if (q.maxSteps && a.steps > q.maxSteps) fails.push(`${a.steps} steps > ${q.maxSteps}`);
     for (const s of q.mustMention || []) if (!data.answer.includes(s)) fails.push(`missing "${s}"`);

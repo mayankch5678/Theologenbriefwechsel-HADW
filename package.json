@@ -2,7 +2,7 @@
   "name": "thbw-rag-chatbot",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone RAG chatbot prototype over the ThBw correspondence archive (read-only retrieval, hybrid local/cloud generation). Lives outside the original ThBw/ codebase.",
+  "description": "RAG chatbot over the ThBw correspondence archive (read-only retrieval over MongoDB exports, Netways Managed AI in production). Lives outside the original ThBw/ codebase.",
   "type": "module",
   "scripts": {
     "build:corpus": "node scripts/buildCorpus.js",
@@ -15,7 +15,11 @@
     "check:regests": "node scripts/checkRegests.js",
     "classify:places": "node scripts/classifyPlaces.js",
     "start": "node server/server.js",
-    "build:chunks": "node scripts/buildChunkIndex.js"
+    "build:chunks": "node scripts/buildChunkIndex.js",
+    "check:public": "node scripts/checkPublicData.js",
+    "classify:topup": "node scripts/topUpClassify.js",
+    "refresh:data": "bash scripts/refresh-data.sh",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

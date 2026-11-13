@@ -8,7 +8,8 @@
 // but the account serialises requests (~0.8 req/s measured 2026-09-11),
 // which makes it unusable for archive-wide batch jobs.
 //
-//   LLM_PROVIDER          chat provider: deepseek (default) | zhipu | custom
+//   LLM_PROVIDER          chat provider: deepseek (default) | zhipu | netways |
+//                         netways-gptoss | custom (production: netways)
 //   LLM_BATCH_PROVIDER    batch provider (default: same as LLM_PROVIDER)
 //   LLM_BASE_URL / LLM_API_KEY / CHAT_MODEL   overrides (custom provider needs all)
 //   LLM_THINKING          deepseek chat role: disabled (default) | low | high | max
@@ -33,6 +34,33 @@ const PROVIDERS = {
   "netways-gptoss": { baseURL: "https://api.ai.nws.netways.de/v1", keyVar: "NETWAYS_API_KEY", model: "openai/gpt-oss-20b" },
 };
 
+// Netways limits Qwen per account: about 33,000 prompt tokens within a
+// minute, then 429 "Configured rate limit reached" until the minute is over
+// (measured 2026-11-13: 429 after 9 requests of 3,600 tokens, cleared after
+// 59 s). An agent run of three or more steps sends more than that, and the
+// SDK's two quick retries (~1.5 s) gave up, so the visitor saw "429". This
+// fetch waits instead: 2, 4, 8, 15, 15 … s until maxWaitMs, then hands the
+// 429 to the SDK. Bodies are JSON strings, so a request can be sent again.
+// Streaming requests pass straight through: their caller (the streaming
+// agent loop) waits out 429s itself and tells the visitor that it waits.
+function patientFetch(maxWaitMs) {
+  return async (url, init = {}) => {
+    if (typeof init.body === "string" && /"stream"\s*:\s*true/.test(init.body)) return fetch(url, init);
+    const started = Date.now();
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(url, init);
+      const wait = Math.min(15000, 2000 * 2 ** attempt);
+      if (res.status !== 429 || Date.now() - started + wait > maxWaitMs) return res;
+      await res.body?.cancel();
+      if (init.signal?.aborted) throw init.signal.reason;
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, wait);
+        init.signal?.addEventListener("abort", () => (clearTimeout(timer), reject(init.signal.reason)), { once: true });
+      });
+    }
+  };
+}
+
 export function createLlm({ role = "chat" } = {}) {
   const chatName = (process.env.LLM_PROVIDER || "deepseek").toLowerCase();
   const name = role === "batch" ? (process.env.LLM_BATCH_PROVIDER || chatName).toLowerCase() : chatName;
@@ -41,7 +69,15 @@ export function createLlm({ role = "chat" } = {}) {
   if (!apiKey) {
     console.warn(`WARNING: no API key for LLM provider "${name}" (${p.keyVar} / LLM_API_KEY). Copy .env.example to .env and add it.`);
   }
-  const client = new OpenAI({ baseURL: process.env.LLM_BASE_URL || p.baseURL, apiKey: apiKey || "missing" });
+  // Chat requests wait out a 429 window (patientFetch) and give up on a
+  // request after 5 minutes; the SDK default of 10 minutes per attempt, with
+  // its retries, let one hung request hold an agent run for most of an hour.
+  // Batch jobs keep the SDK defaults: classify.js waits out 429s itself.
+  const client = new OpenAI({
+    baseURL: process.env.LLM_BASE_URL || p.baseURL,
+    apiKey: apiKey || "missing",
+    ...(role === "chat" ? { fetch: patientFetch(90000), timeout: 300000 } : {}),
+  });
   const model = (role === "chat" && process.env.CHAT_MODEL) || p.model;
   let extra = {};
   if (name === "deepseek") {
