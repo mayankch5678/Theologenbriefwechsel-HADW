@@ -1047,6 +1047,20 @@ async function generateAnswer(question, context, allowedIds, evidenceIds = [], h
 }
 
 const app = express();
+// Served at https://thbw.hadw-bw.de/chat behind nginx, with or without the
+// prefix stripped: a request under BASE_PATH is routed as if it came to the
+// root, so both proxy setups work (the page itself uses relative URLs only).
+const BASE_PATH = (process.env.BASE_PATH ?? "/chat").replace(/\/+$/, "");
+if (BASE_PATH) {
+  app.use((req, res, next) => {
+    const rest = req.url.slice(BASE_PATH.length);
+    if (!req.url.startsWith(BASE_PATH) || (rest && !/^[/?]/.test(rest))) return next();
+    if (!rest.startsWith("/")) return res.redirect(301, `${BASE_PATH}/${rest}`); // "/chat" -> "/chat/"
+    req.url = rest;
+    next();
+  });
+}
+
 app.use(cors());
 app.use(express.json());
 app.use(express.static(PUBLIC_DIR));
