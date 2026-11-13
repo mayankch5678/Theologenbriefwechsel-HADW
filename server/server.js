@@ -19,6 +19,7 @@ import { createAgent } from "./agent.js";
 import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
+import { createAbuseGuard } from "./abuse.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
@@ -1047,9 +1048,27 @@ async function generateAnswer(question, context, allowedIds, evidenceIds = [], h
   return { answer, citationRetry, refusalRetry };
 }
 
+// Behind nginx the socket address is the proxy's; only with TRUST_PROXY set
+// to the proxy's address (Express "trust proxy": loopback, uniquelocal, IPs,
+// subnets, or a hop count) is the client taken from X-Forwarded-For. Unset,
+// the header is ignored, so a client cannot pick its own rate-limit bucket.
+function trustProxy() {
+  const v = (process.env.TRUST_PROXY || "").trim();
+  if (!v || v === "false" || v === "0") return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v === "true" ? true : v;
+}
+
+const guard = createAbuseGuard();
 const app = express();
-app.use(cors());
-app.use(express.json());
+app.disable("x-powered-by");
+app.set("trust proxy", trustProxy());
+// The public service is same-origin (the UI and the API are both under
+// /chat), so it sends no CORS headers; local development keeps them open.
+if (!PRODUCTION) app.use(cors());
+app.use(express.json({ limit: process.env.BODY_LIMIT || "512kb" }));
+app.use(guard.bodyErrors);
+app.use(guard.middleware);
 app.use(express.static(PUBLIC_DIR));
 
 app.post("/api/chat", async (req, res) => {
@@ -1344,6 +1363,7 @@ app.get("/api/health", (req, res) => {
       builtAt: dataInfo.corpus?.builtAt || null,
       publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
     },
+    limits: guard.stats(),
   });
 });
 
@@ -1374,6 +1394,11 @@ agent = await createAgent({
 });
 console.log(`Agent tools ready: ${Object.keys(agent.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
 console.log(`Data: ${DATA_DIR}${PUBLIC_ONLY ? " (public-only build, checked at startup)" : ""}.`);
+const limits = guard.stats();
+console.log(
+  `Limits: questions ${limits.rateLimit}, retrieve ${limits.retrieveLimit}, ` +
+    `agent runs ${limits.agentRuns.max ?? "unlimited"} at once, messages up to ${limits.maxMessageChars} chars.`
+);
 if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
 // Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
 // for development only (decided 2026-11).
@@ -1386,6 +1411,7 @@ if (PRODUCTION) {
   ].filter(Boolean);
   if (off.length) console.warn(`WARNING: production should use Netways for everything; set ${off.join(", ")} to netways.`);
 }
+if (PRODUCTION && !trustProxy()) console.warn("WARNING: TRUST_PROXY is not set; behind a proxy every visitor shares one rate-limit bucket.");
 app.listen(PORT, () => {
   console.log(`ThBw RAG chatbot running at http://localhost:${PORT}`);
 });
