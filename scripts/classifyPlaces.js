@@ -63,7 +63,9 @@ async function main() {
   const worker = async () => {
     while (b < batches.length) {
       const batch = batches[b++];
-      for (let attempt = 0; attempt < 3; attempt++) {
+      // Netways answers 429 for the rest of a rate window (up to a minute,
+      // 2026-11-13); those are waited out, other errors get 3 attempts.
+      for (let attempt = 0; attempt < 10; attempt++) {
         try {
           const completion = await client.chat.completions.create({
             ...llm.extra,
@@ -79,7 +81,7 @@ async function main() {
           const parsed = JSON.parse(completion.choices[0]?.message?.content || "{}");
           const orte = parsed.orte || {};
           for (const n of batch) {
-            const o = orte[n];
+            const o = orte[n] ?? orte[n.trim()]; // the model drops trailing blanks ("Seesen  ")
             if (o && typeof o.land === "string") {
               existing[n] = { land: o.land, im_reich: Boolean(o.im_reich), sicher: o.sicher !== false };
               saved++;
@@ -88,7 +90,8 @@ async function main() {
           break;
         } catch (err) {
           console.error(`  batch ${b}: ${String(err?.message || err)}`);
-          await new Promise((res) => setTimeout(res, 2000 * (attempt + 1)));
+          if (err?.status !== 429 && attempt >= 2) break;
+          await new Promise((res) => setTimeout(res, err?.status === 429 ? Math.min(15000, 2000 * 2 ** attempt) : 2000 * (attempt + 1)));
         }
       }
       if (b % 5 === 0 || b === batches.length) {
