@@ -24,7 +24,7 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
       return res.status(400).json({ error: "Missing 'message' string in request body." });
     }
     const agent = getAgent();
-    if (!agent) return res.status(503).json({ error: "Agent not initialised." });
+    if (!agent) return res.status(503).json({ error: "Der Assistent wird gerade gestartet. Bitte versuchen Sie es gleich noch einmal." });
 
     res.set({
       "Content-Type": "text/event-stream; charset=utf-8",

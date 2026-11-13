@@ -849,7 +849,7 @@ function summarize(name, result) {
     case "search_letters":
       return `${result.treffer_gesamt} Treffer` + (result.erkannte_schlagworte?.length ? `, Schlagworte: ${result.erkannte_schlagworte.slice(0, 3).join(", ")}` : "");
     case "filter_letters":
-      return `${result.gesamt} Briefe (Seite ab ${result.offset})`;
+      return `${result.gesamt} Briefe` + (result.offset ? ` (ab Treffer ${result.offset + 1})` : "");
     case "count_by":
       return `${result.briefe_im_filter} Briefe im Filter, ${result.briefe_mit_wert} mit Wert, ${result.verschiedene_werte} Werte; Top: ` + (result.gruppen || []).slice(0, 3).map((g) => `${g.wert} (${g.briefe})`).join(", ");
     case "list_values":
