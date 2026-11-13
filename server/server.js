@@ -1,9 +1,9 @@
 // Hybrid RAG API for the ThBw correspondence archive.
-// Retrieval: brute-force cosine similarity over locally computed embeddings
-// (embedding model runs locally via Ollama — bge-m3 is small enough for
-// 8GB of unified memory).
-// Generation: DeepSeek API (deepseek-flash) — the retrieved context and
-// question are sent to DeepSeek's cloud endpoint to produce the answer.
+// Retrieval: brute-force cosine similarity over bge-m3 embeddings (query
+// vectors from local Ollama or Netways, server/embed.js).
+// Generation: the provider from server/llm.js (Netways Qwen in production,
+// DeepSeek by default in development) — the retrieved context and the
+// question are sent to it to produce the answer.
 // Every answer is grounded in retrieved letters and returns their source
 // citations (thbw.hadw-bw.de URL + regest/CMIF excerpt) so a researcher can
 // trace back to and cross-check the original archive record.
@@ -18,6 +18,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
 import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
+import { createReranker } from "./rerank.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
@@ -47,7 +48,8 @@ const CHUNK_EXTRA_K = Number(process.env.CHUNK_EXTRA_K || 10); // letters chunks
 // index). Real content questions top out at 0.59–0.64, so 0.6 restores the
 // refusal but leaves the chunk layer contributing only for strong matches.
 const CHUNK_MIN_SCORE = Number(process.env.CHUNK_MIN_SCORE || 0.6);
-// Optional cross-encoder rerank sidecar (rerank/server.py). When reachable,
+// Optional cross-encoder rerank (server/rerank.js: the rerank/server.py
+// sidecar, or Netways with RERANK_PROVIDER=netways). When available,
 // embedding-only extras are re-scored against the question and those below
 // RERANK_MIN are dropped — the residual precision drain after the keyword
 // fixes. Keyword-backed hits (curated tags, names, dates) are never dropped.
@@ -57,7 +59,7 @@ const CHUNK_MIN_SCORE = Number(process.env.CHUNK_MIN_SCORE || 0.6);
 // cross-encoder rates irrelevant while keeping the extras it endorses — the
 // tag-derived gold cannot see the value of untagged-but-relevant letters,
 // so the threshold deliberately stops short of dropping everything.
-const RERANK_URL = process.env.RERANK_URL || "http://127.0.0.1:5056";
+const reranker = createReranker();
 const RERANK_MIN = Number(process.env.RERANK_MIN || 0.3);
 const RERANK_MAX_DOCS = Number(process.env.RERANK_MAX_DOCS || 80);
 // The keyword path returns every match, but the prompt can't: a broad subject
@@ -329,13 +331,21 @@ async function loadChunkIndex() {
 }
 
 async function probeRerank() {
-  try {
-    const res = await fetch(`${RERANK_URL}/health`, { signal: AbortSignal.timeout(2000) });
-    rerankEnabled = res.ok;
-  } catch {
-    rerankEnabled = false;
-  }
-  console.log(rerankEnabled ? `Rerank sidecar reachable at ${RERANK_URL}.` : "Rerank sidecar not running — skipping rerank.");
+  const reachable = await reranker.probe();
+  // Netways is a remote service: a network blip during startup must not turn
+  // rerank off for the life of the process (seen 2026-11-13: "fetch failed").
+  // Each query already falls back to no rerank when its call fails. A local
+  // sidecar that is not running stays off.
+  rerankEnabled = reachable || reranker.provider === "netways";
+  console.log(
+    reachable
+      ? `Rerank: ${reranker.label} (RERANK_MIN ${RERANK_MIN}).`
+      : reranker.provider === "off"
+        ? "Rerank off (RERANK_PROVIDER=off)."
+        : reranker.provider === "netways"
+          ? `Rerank: ${reranker.label} did not answer the startup probe; it stays on and each query falls back without it on failure.`
+          : `Rerank (${reranker.label}) not reachable — skipping rerank.`
+  );
 }
 
 // Waits up to 20 s for a Netways 429 window to clear (server/embed.js).
@@ -411,14 +421,7 @@ async function applyRerank(query, hits) {
   }));
   let scores;
   try {
-    const res = await fetch(`${RERANK_URL}/rerank`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, docs }),
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) throw new Error(`rerank ${res.status}`);
-    scores = new Map((await res.json()).scores.map((s) => [s.id, s.score]));
+    scores = await reranker.score(query, docs);
   } catch (err) {
     console.warn("Rerank failed, continuing without:", err.message);
     return { hits, reranked: false, dropped: 0 };
@@ -1329,8 +1332,10 @@ app.get("/api/health", (req, res) => {
     subjects: subjectIndex.size,
     chunks: chunks.length,
     rerank: rerankEnabled,
+    rerankProvider: reranker.provider,
     chatModel: CHAT_MODEL,
     llmProvider: llm.provider,
+    batchProvider: process.env.LLM_BATCH_PROVIDER || "every provider with a key",
     embedProvider: EMBED_PROVIDER,
     embedModel: EMBED_MODEL,
     publicOnly: PUBLIC_ONLY,
@@ -1370,6 +1375,17 @@ agent = await createAgent({
 console.log(`Agent tools ready: ${Object.keys(agent.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
 console.log(`Data: ${DATA_DIR}${PUBLIC_ONLY ? " (public-only build, checked at startup)" : ""}.`);
 if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
+// Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
+// for development only (decided 2026-11).
+if (PRODUCTION) {
+  const batch = (process.env.LLM_BATCH_PROVIDER || "").toLowerCase();
+  const off = [
+    llm.provider !== "netways" && `LLM_PROVIDER=${llm.provider}`,
+    batch !== "netways" && `LLM_BATCH_PROVIDER=${batch || "(unset: every provider with a key)"}`,
+    EMBED_PROVIDER !== "netways" && `EMBED_PROVIDER=${EMBED_PROVIDER}`,
+  ].filter(Boolean);
+  if (off.length) console.warn(`WARNING: production should use Netways for everything; set ${off.join(", ")} to netways.`);
+}
 app.listen(PORT, () => {
   console.log(`ThBw RAG chatbot running at http://localhost:${PORT}`);
 });

@@ -4,20 +4,27 @@
 // threshold trades recall of gold extras against precision.
 //
 //   RERANK_MIN=0 npm start          # server with rerank on, threshold off
-//   node test/calibrateRerank.js
+//   node test/calibrateRerank.js [--out=scores.json]
+//
+// Run it once per RERANK_PROVIDER (sidecar, netways): the threshold belongs
+// to the provider that produced the scores.
 //
 // Chunk-derived letters count as embedding-only too. Keyword-backed hits are
 // never subject to the threshold and are ignored here.
 
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE_URL = process.env.EVAL_BASE_URL || "http://localhost:5055";
+const FIXTURES_DIR = process.env.FIXTURES_DIR ? path.resolve(process.env.FIXTURES_DIR) : path.join(__dirname, "fixtures");
+// --out=<file>: also write every scored extra (question, id, gold, score), to
+// compare two rerank providers pair by pair.
+const OUT = process.argv.find((a) => a.startsWith("--out="))?.slice(6);
 
 async function main() {
-  const dir = path.join(__dirname, "fixtures");
+  const dir = FIXTURES_DIR;
   const questions = [];
   for (const f of await readdir(dir)) {
     const data = JSON.parse(await readFile(path.join(dir, f), "utf8"));
@@ -30,8 +37,12 @@ async function main() {
     }
   }
 
+  const health = await (await fetch(`${BASE_URL}/api/health`)).json();
+  const provider = health.rerankProvider || "sidecar";
+  console.log(`rerank provider: ${provider}${health.rerank ? "" : " (NOT available)"}`);
   const goldScores = [];
   const junkScores = [];
+  const rows = [];
   let noRerank = 0;
   for (const q of questions) {
     const res = await fetch(`${BASE_URL}/api/retrieve`, {
@@ -45,8 +56,10 @@ async function main() {
       const embeddingOnly = s.reasons?.every((r) => r.startsWith("inhaltlich"));
       if (!embeddingOnly || s.rerank === undefined) continue;
       (q.gold.has(String(s.id)) ? goldScores : junkScores).push(s.rerank);
+      rows.push({ q: q.text, id: String(s.id), gold: q.gold.has(String(s.id)), score: s.rerank });
     }
   }
+  if (OUT) await writeFile(OUT, JSON.stringify({ provider, rows }, null, 1) + "\n");
   if (noRerank) console.warn(`WARNING: ${noRerank}/${questions.length} responses were not reranked — is the sidecar up?`);
 
   const q = (arr, p) => (arr.length ? [...arr].sort((a, b) => a - b)[Math.floor((arr.length - 1) * p)] : NaN);
