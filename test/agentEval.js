@@ -27,8 +27,12 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE_URL = process.env.EVAL_BASE_URL || "http://localhost:5055";
 const ONLY = process.argv.find((a) => a.startsWith("--only="))?.split("=")[1];
-const RESULTS_FILE = path.join(__dirname, "agent-results-latest.json");
-const REVIEW_FILE = path.join(__dirname, "agent-review-latest.md");
+// FIXTURES_DIR: gold sets from another place; EVAL_OUT_DIR: where results
+// and the review sheet go (default test/, where the last reviewed run is kept).
+const FIXTURES_DIR = process.env.FIXTURES_DIR ? path.resolve(process.env.FIXTURES_DIR) : path.join(__dirname, "fixtures");
+const OUT_DIR = process.env.EVAL_OUT_DIR ? path.resolve(process.env.EVAL_OUT_DIR) : __dirname;
+const RESULTS_FILE = path.join(OUT_DIR, "agent-results-latest.json");
+const REVIEW_FILE = path.join(OUT_DIR, "agent-review-latest.md");
 
 const QUESTIONS = [
   // --- Daniel Degen, 2026-09-04 -------------------------------------------
@@ -146,7 +150,7 @@ async function loadFixtures() {
   const out = {};
   for (const name of ["heidelberg_katechismus", "olevian_an_bullinger", "jahr_1563"]) {
     try {
-      out[name] = JSON.parse(await readFile(path.join(__dirname, "fixtures", `${name}.json`), "utf8"));
+      out[name] = JSON.parse(await readFile(path.join(FIXTURES_DIR, `${name}.json`), "utf8"));
     } catch {
       /* fixture missing — goldFixture checks are skipped */
     }

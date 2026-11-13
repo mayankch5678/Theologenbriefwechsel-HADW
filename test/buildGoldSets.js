@@ -8,7 +8,8 @@
 // dump already differs from the 2026-08-14 handoff figures (47 -> 48 letters
 // in the Heidelberg set).
 //
-// Read-only against MongoDB, same as buildCorpus.js. Writes test/fixtures/*.json.
+// Read-only against MongoDB, same as buildCorpus.js. Writes test/fixtures/*.json
+// (FIXTURES_DIR overrides; the refresh script writes them outside the repo).
 
 import { MongoClient } from "mongodb";
 import { ObjectId } from "mongodb";
@@ -18,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017";
-const FIXTURES_DIR = path.join(__dirname, "fixtures");
+const FIXTURES_DIR = process.env.FIXTURES_DIR ? path.resolve(process.env.FIXTURES_DIR) : path.join(__dirname, "fixtures");
 
 // The ten Heidelberg-Catechism-related subject ids from the 2026-08-14 audit
 // (handoff doc §8). The subject *ids* are stable even when letters change;
