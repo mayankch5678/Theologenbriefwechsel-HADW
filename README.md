@@ -3,9 +3,11 @@
 RAG chatbot over the Theologenbriefwechsel der Kurpfalz (1550–1620) letter archive
 from the Heidelberger Akademie der Wissenschaften.
 
-Standalone and local-only: it lives entirely outside the original `ThBw/` and
-`dataset/` code, touches nothing in those directories, and only *reads* from the
-restored local MongoDB `letters` database.
+Standalone: it lives entirely outside the original `ThBw/` and `dataset/` code,
+touches nothing in those directories, and only *reads* from the restored MongoDB
+`letters` database. It is prepared to run as a public service at
+https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
+(see Deployment and `Docs/DEPLOYMENT.md`).
 
 ## Status (2026-11-13)
 
@@ -15,13 +17,18 @@ restored local MongoDB `letters` database.
   locally under `data/classify/` (see Agent mode).
 - The chatbot was presented at the 2026-10-01 conference with the recording in
   `Demo/`.
-- Next step: deployment as a real service. Not designed yet; nothing in this
-  repo is deployment-ready (see Known limitations).
+- Deployment is prepared (branch `deploy-prep`): a public-only data build
+  (`PUBLIC_ONLY=1`) checked against MongoDB, Netways for generation,
+  embeddings and rerank, abuse limits, a cap on new archive-wide classify runs,
+  configurable logging, a Docker image, an nginx snippet for `/chat` and a data
+  refresh script. Before going live: rotate the keys, and raise the Netways Qwen
+  limit (about 33,000 tokens a minute, measured 2026-11-13; Deployment below).
 
 ## What it does
 
-- Searches 36,721 letters using hybrid retrieval (subject tags + deterministic
-  filters + stemmed regest index + embedding neighbours + transcription passages)
+- Searches the 22,812 public letters of the archive's 36,721 using hybrid
+  retrieval (subject tags + deterministic filters + stemmed regest index +
+  embedding neighbours + transcription passages)
 - Answers in German, English, or French — matches the query language. The
   keyword paths and the evaluation set are German-only.
 - Resolves follow-up questions: prior turns are rewritten into a self-contained
@@ -33,12 +40,13 @@ restored local MongoDB `letters` database.
 
 | Component | Tool |
 |---|---|
-| Embeddings | Ollama / `bge-m3` (local) builds the index; query embeddings come from Ollama (default) or Netways `BAAI/bge-m3` (`EMBED_PROVIDER=netways`; cosine 0.9999 against the stored vectors, so no rebuild) |
+| Embeddings | `bge-m3` from local Ollama (default) or Netways `BAAI/bge-m3` (`EMBED_PROVIDER=netways`), for query vectors and index builds alike; the two give the same vectors (cosine >= 0.9998 on stored letters), so either can reuse the other's index (`server/embed.js`) |
 | Generation | DeepSeek V4.1 Flash `deepseek-flash` (default; thinking off), Zhipu `glm-5.3-flash`, or Netways Managed AI (`netways`: `Qwen/Qwen3.8-27B`; `netways-gptoss`: `openai/gpt-oss-20b`) — `server/llm.js`, `LLM_PROVIDER` / `LLM_BATCH_PROVIDER` |
 | Batch jobs | every provider with a key joins the pool (`netways-gptoss` excluded, it shares the Netways limit); `LLM_BATCH_PROVIDER` pins one |
 | Search index | Flat binary (`embeddings.bin`), brute-force cosine |
-| Rerank | `BAAI/bge-reranker-v2-m3` cross-encoder sidecar (optional) |
-| Server | Express.js, port 5055 |
+| Rerank | `BAAI/bge-reranker-v2-m3` cross-encoder (optional): local sidecar (`RERANK_PROVIDER=sidecar`, default) or Netways (`RERANK_PROVIDER=netways`; scores within 0.001 of the sidecar) — `server/rerank.js` |
+| Server | Express.js, port 5055; abuse limits in `server/abuse.js` |
+| Deployment | Docker image (`Dockerfile`, `compose.yaml`), nginx `location /chat/` (`deploy/nginx-chat.conf`), `scripts/refresh-data.sh` |
 | Data source | MongoDB (`letters` database, read-only) |
 
 ## Data reality check (verified against the local MongoDB 2026-11-13)
@@ -55,8 +63,11 @@ restored local MongoDB `letters` database.
 - Every letter has a stable citation URL (`https://thbw.hadw-bw.de/brief/{id}`)
   and a CMIF/TEI XML snippet with sourced person/place/date references, used here
   as the traceability mechanism.
-- Both `offen` (22,812) and `intern` (13,909) records are in the corpus file;
-  retrieval only ever serves `offen`.
+- A development build has both `offen` (22,812) and `intern` (13,909) records in
+  the corpus file; retrieval only ever serves `offen`. A public build
+  (`PUBLIC_ONLY=1`) reads only the `offen` ones from MongoDB, and the 129
+  references to non-public letters inside public regests and commentary (114
+  letters, 2026-11-13) are masked as `Brief-ID nicht öffentlich`.
 
 ## Setup
 
@@ -90,10 +101,14 @@ npm start
 Then open http://localhost:5055.
 
 `build:corpus` writes `data/corpus.jsonl` + `data/fulltext.jsonl` (read-only against
-MongoDB). `build:index` embeds the corpus into `data/embeddings.bin` and is resumable
-— it appends and derives progress from file size. Budget ~30 min at ~20 letters/s on
-an M1 Pro, ~2.5 h at 4.6/s on an 8 GB M-series Air. It is only needed when the corpus
-`text` field changes; metadata-only rebuilds keep existing embeddings valid.
+MongoDB). `build:index` embeds the corpus into `data/embeddings.bin` and records
+`sha1(text)` per row in `embeddings.keys.json`: a rebuild keeps the vector of every
+letter whose text it has seen before, in this data dir or in `EMBED_REUSE_FROM`
+(comma-separated data dirs), and embeds only new or changed texts; an interrupted
+run resumes. A full run takes ~30 min at ~20 letters/s via Ollama on an M1 Pro, and
+about 6 h via Netways (`EMBED_PROVIDER=netways`, limited to ~10,000 tokens a minute).
+`DATA_DIR` (absolute, or relative to the repo root) moves everything the scripts and
+the server read and write to another directory.
 
 ## Optional layers: passage index and rerank
 
@@ -103,9 +118,13 @@ uv run --project rerank python rerank/server.py
 ```
 
 `build:chunks` produces ~16.8k chunks of 800 chars / 150 overlap over transcriptions
-and commentary (public letters only, ~15 min via Ollama, resumable, needs
-`build:corpus` first). The rerank sidecar runs on :5056; the first start downloads
-the model (~2 GB in the Hugging Face cache; `uv sync` once).
+and commentary (public letters only, ~15 min via Ollama, incremental and resumable
+like `build:index`, needs `build:corpus` first). The rerank sidecar runs on :5056; the
+first start downloads the model (~2 GB in the Hugging Face cache; `uv sync` once).
+`RERANK_PROVIDER=netways` uses the same model hosted by Netways instead, without the
+sidecar: on the 262 scored extras of the calibration set its scores differ from the
+sidecar's by at most 0.001, no keep/drop decision at 0.3 changes, and `npm run eval`
+gives identical results with either (2026-11-13).
 
 Both are optional — the server logs what it found at startup and works without either.
 With the chunk index, top matching transcription passages join the retrieval candidates
@@ -151,8 +170,11 @@ public indexes and decides the next step itself (`server/agent.js`):
 Guard rails are the same as `/api/chat`: tools only ever see `offen` letters,
 and an answer may cite only ids that some tool result contained (one
 corrective retry). The response carries the tool trace (`agent.trace`), shown
-in the UI as "Rechercheschritte"; every run is appended to
-`data/agent-log.jsonl`. `AGENT_MAX_STEPS` (8) caps the loop. A question
+in the UI as "Rechercheschritte"; every run is logged to `agent-log.jsonl` in
+`LOG_DIR` (default `DATA_DIR`): `AGENT_LOG=full` (development default) keeps
+question, trace and answer, `questions` (production default) only the question,
+time, run id, steps, tools, number of cited letters and whether the run was
+stopped, `off` nothing; no mode stores a client address. `AGENT_MAX_STEPS` (8) caps the loop. A question
 answered from a cached `classify_letters` run takes one step (the Polemik
 question: 1 step, 8 s on 2026-11-13).
 
@@ -176,8 +198,19 @@ question whose criterion shares most words with a cached one and whose labels
 match by description reuses that cache instead of starting over. Progress:
 `GET /api/agent/jobs`, also shown under the chat.
 
-The system prompt fixes the exact criterion and labels for three archive-wide
-questions, so their cached runs are reused reliably:
+In the public service a visitor cannot start such a job: with
+`CLASSIFY_PUBLIC_MAX` (300 under `NODE_ENV=production`, otherwise off) a call
+that would have to read more uncached regests than that is refused, and the tool
+result tells the model to narrow the scope with a filter or to say that this
+archive-wide analysis is not available publicly. Cached criteria answer as
+before, also when reworded; a cache that covers at least 90% of the scope
+answers with the missing letters stated. `CLASSIFY_PUBLIC_MAX=off` lifts the
+cap (development, a later admin mode); `scripts/topUpClassify.js` fills the
+caches offline after a data refresh.
+
+The system prompt fixes the exact criterion and labels for four archive-wide
+questions, so their cached runs are reused reliably (in the public service the
+only way such a question is answered at all):
 
 - **Foreign news** (Daniel's question 1): all regests are read with
   `classify_letters`, and the editors' subject tags for foreign countries,
@@ -189,6 +222,9 @@ questions, so their cached runs are reused reliably:
 - **Emotions** (question 7): feeling tags chosen by the model vs. the
   clearest feeling per regest, in five fixed families.
 - **Sharpest polemic**: `scharf` / `gemaessigt`, ranked by share.
+- **Reconciliation vs. demarcation** (Daniel's question 6): `versoehnlich` /
+  `abgrenzend`, ranked by the share of `versoehnlich`; the wording of the cached
+  run, so a reworded criterion no longer misses the cache.
 
 Two offline batch jobs feed the agent with what the archive itself does not
 record (both resumable, both use the batch provider from `server/llm.js`, both
@@ -232,7 +268,8 @@ npm run eval
 npm run eval:full
 ```
 
-Run `build:gold` and `build:questions` after every mongorestore. `eval` is
+Run `build:gold` and `build:questions` after every mongorestore (`FIXTURES_DIR`
+writes them elsewhere; `EVAL_OUT_DIR` moves the result files of both evals). `eval` is
 retrieval-only (seconds; no chat-model calls); `eval:full` is end-to-end including
 the chat model and writes `test/review-latest.md` for human grading. `--repeat=3` reruns the handwritten
 questions and reports whether every generation-side check was stable across runs.
@@ -240,22 +277,92 @@ Hard assertions: no `intern` letter in any result, no invented citations. Metric
 compared against `test/baseline.json` on every run. The baseline was recorded with
 the rerank sidecar running: with it, a run on 2026-11-13 matched the baseline except
 one question (84.6% vs 88.0% precision); without it, about 40 questions report a
-precision regression because embedding-only extras are no longer dropped.
+precision regression because embedding-only extras are no longer dropped. On the
+public-only data dir with Netways query vectors and Netways rerank (2026-11-13) all
+hard assertions pass and 7 of 66 questions differ from the baseline, 6 of them
+with fewer sources or higher precision; the same 6 differ on the development data,
+so they come from the Netways query vectors, not from the public build.
+
+`npm test` runs the unit tests (`node --test`): abuse limits, the classify cap,
+the log modes, the masking of non-public references, the vector reuse and the
+429 handling of the chat client.
+
+Agent eval on the public-only data dir with Netways query vectors and rerank
+(2026-11-13, `CLASSIFY_PUBLIC_MAX=300`, same code for both models):
+
+| | DeepSeek V4.1 Flash | Qwen3.8-27B (Netways), thinking off | Qwen3.8-27B, thinking on |
+|---|---|---|---|
+| checks passed | 13/16 | 16/16 (q1 in a separate run) | 5/9, then stopped |
+| failures | q1, q7: loop ends at 8 steps on tool-call text; q4: 11 of 136 letters listed | none | q1, q7, q8, q9: empty answer (reasoning used the 4,096-token budget) |
+| tool steps (15 questions without q1) | 28 | 24 | |
+| mean time per question | 12 s | 85 s (q1_ausland alone: 8 steps, 557 s) | |
+| citation precision (Heidelberg / Olevian) | 96% / 100% | 96% / 100% | |
+
+Qwen answers as well as DeepSeek on these checks but waits for the Netways rate
+window: a one-step question takes 5 s on a fresh minute and 40 to 70 s after a
+previous question. Thinking on is worse for the tool loop, so production runs
+with `LLM_THINKING=disabled`. The step-limit failure of DeepSeek is fixed on the
+`chat-ux` branch (the loop ends with an answer, never with tool-call text).
+
+## Deployment (public service)
+
+The public chatbot runs at https://thbw.hadw-bw.de/chat as one Docker container
+behind the host's nginx; `Docs/DEPLOYMENT.md` is the operator guide (first
+deployment, data refresh, monitoring, privacy, configuration table).
+
+- **Data**: a public-only data dir, never `data/`. `scripts/refresh-data.sh`
+  builds one from MongoDB after each mongorestore (offen letters only, references
+  to non-public letters masked), reuses every unchanged vector and classify
+  result, proves with `scripts/checkPublicData.js` that no id, record or reference
+  of a non-public letter is in it, runs the retrieval eval on it, and switches the
+  `current` symlink atomically. The server refuses a non-public data dir when
+  `PUBLIC_ONLY=1`.
+- **Models**: Netways only (`LLM_PROVIDER`, `LLM_BATCH_PROVIDER`, `EMBED_PROVIDER`,
+  `RERANK_PROVIDER` = `netways`); no Ollama, no Python sidecar, no DeepSeek key.
+- **Limits** (`server/abuse.js`, on with `NODE_ENV=production`): 20 questions per
+  client per 10 minutes, 4 agent runs at once, questions up to 2,000 characters,
+  history trimmed, German JSON errors (`429 rate_limited` / `busy`); the client
+  address comes from `X-Forwarded-For` only with `TRUST_PROXY` set. New
+  archive-wide `classify_letters` runs are refused (`CLASSIFY_PUBLIC_MAX`, 300).
+- **Logging**: `AGENT_LOG=questions` writes question, time, steps and tools to
+  `LOG_DIR/agent-log.jsonl`, no answer and no IP.
+- **Files**: `Dockerfile` (Node 24 slim, non-root, `npm ci --omit=dev`, data
+  mounted, not baked in), `compose.yaml` (`app`, and `refresh` for data
+  refreshes), `deploy/nginx-chat.conf` (`location /chat/`, prefix stripped,
+  `proxy_buffering off`, 600 s read timeout), `.env.production.example`.
+
+```bash
+cp .env.production.example .env.production        # add NETWAYS_API_KEY
+docker compose up -d --build                       # app on 127.0.0.1:5055
+docker compose run --rm refresh                    # after a mongorestore, then:
+docker compose restart app
+```
 
 ## Project structure
 
 ```
 scripts/
-  buildCorpus.js       MongoDB → corpus.jsonl + fulltext.jsonl (synthesises regest for metadata-only letters)
-  buildIndex.js        corpus.jsonl → embeddings.bin (batched, resumable)
+  buildCorpus.js       MongoDB → corpus.jsonl + fulltext.jsonl (synthesises regest for metadata-only letters; PUBLIC_ONLY=1: offen only)
+  buildIndex.js        corpus.jsonl → embeddings.bin (incremental, resumable)
   buildChunkIndex.js   transcriptions/commentary → chunks.jsonl + chunk_embeddings.bin
-  classifyPlaces.js    place names → data/places.json
-  checkRegests.js      regest quality check → data/regest-check.jsonl
+  vectorStore.js       vector reuse by text hash, shared by the two index builds
+  classifyPlaces.js    place names → places.json
+  checkRegests.js      regest quality check → regest-check.jsonl
+  publicData.js        masking of references to non-public letters
+  carryOver.js         classify caches, regest findings, places → a new data dir
+  topUpClassify.js     fills cached classify runs for new letters
+  checkPublicData.js   proves a data dir holds nothing of a non-public letter (needs MongoDB)
+  refresh-data.sh      the whole refresh: build, check, test, switch, restart
 server/
   server.js            Express API — hybrid retrieval, follow-up rewriting, generation
   agent.js             agent mode: tools, system prompt, tool-use loop (/api/agent)
-  classify.js          classify_letters: map-reduce over regests, cache, background job
+  classify.js          classify_letters: map-reduce over regests, cache, background job, public cap
   llm.js               chat and batch model providers
+  config.js            DATA_DIR, LOG_DIR, PUBLIC_ONLY, .env loading
+  embed.js             query and index embeddings (Ollama or Netways)
+  rerank.js            rerank providers (sidecar or Netways)
+  abuse.js             rate limits, concurrency cap, size limits
+  agentLog.js          agent log modes
 public/
   index.html           Chat UI
 rerank/
@@ -264,11 +371,15 @@ test/
   eval.js              Retrieval / end-to-end evaluation harness
   agentEval.js         Agent evaluation
   baseline.json        Committed metric baseline
-  calibrateRerank.js   Calibrates RERANK_MIN
+  calibrateRerank.js   Calibrates RERANK_MIN (per rerank provider)
+  *.test.js            Unit tests (npm test)
   fixtures/            Committed gold sets and generated questions
+deploy/
+  nginx-chat.conf      nginx location for /chat/
+Dockerfile, compose.yaml, .env.production.example   the production container and its configuration
 Demo/                  Demo recordings (2026-08-31; 2026-09-30 for the conference talk, via Git LFS)
-data/                  Generated artefacts and caches, gitignored except places.json and the
-                       index *.meta.json sidecars
+data/                  Generated artefacts and caches (development data dir), gitignored except
+                       places.json and the index *.meta.json sidecars
 ```
 
 ## Known limitations
@@ -278,10 +389,15 @@ data/                  Generated artefacts and caches, gitignored except places.
   and is instructed to say so rather than invent it.
 - Retrieval is brute-force cosine similarity in Node. Fine at 36k documents; well
   beyond this scale it would need a real vector index (sqlite-vec, FAISS).
-- No auth or access control on the `intern`/`offen` distinction. This is a
-  single-user local prototype, not a deployable multi-user service.
+- No login and no admin role. The public service holds public letters only, so it
+  needs none; editors who want intern letters or archive-wide classify runs use a
+  development setup (or a later admin mode).
 - Generation is a cloud call: the retrieved *public* letters and the question go to
-  the configured provider (DeepSeek, Zhipu or Netways) on every question, and
-  `classify_letters` sends public regests to the batch providers. `intern` records
-  never reach retrieval, but they are present in cleartext in `data/corpus.jsonl`
-  on disk.
+  the configured provider on every question (Netways in production; DeepSeek or
+  Zhipu only in development), and `classify_letters` sends public regests to the
+  batch provider. In a development data dir `intern` records never reach
+  retrieval, but they are present in cleartext in `data/corpus.jsonl`; a public
+  build (`PUBLIC_ONLY=1`) does not contain them.
+- The Netways account limits Qwen to about 33,000 prompt tokens a minute
+  (measured 2026-11-13): agent runs of three or more steps wait for the next
+  minute, and concurrent visitors slow each other down.
