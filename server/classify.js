@@ -24,8 +24,28 @@ import { readFile, appendFile, writeFile, mkdir, readdir } from "node:fs/promise
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { PRODUCTION } from "./config.js";
 
 const SYNC_MAX = Number(process.env.CLASSIFY_SYNC_MAX || 300);
+// Public service: a visitor must not start a run of several hours. A call
+// that would have to read more than CLASSIFY_PUBLIC_MAX regests that no cache
+// holds yet is refused, and the tool result tells the model to narrow the
+// scope or say that the analysis is not available publicly. Cached criteria
+// answer as before. Default 300 with NODE_ENV=production, otherwise "off";
+// "off" lifts the cap (development, offline runs, a later admin mode, which
+// can also pass maxNew per call).
+export const CLASSIFY_PUBLIC_MAX = (() => {
+  const v = process.env.CLASSIFY_PUBLIC_MAX;
+  if (v === undefined || v === "") return PRODUCTION ? 300 : Infinity;
+  if (v === "off") return Infinity;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`CLASSIFY_PUBLIC_MAX must be a whole number or "off", not "${v}"`);
+  return n;
+})();
+// Above the cap, a cache that already covers this share of the scope still
+// answers, with the letters it lacks stated (e.g. letters added by the last
+// data refresh that scripts/topUpClassify.js has not read yet).
+const PARTIAL_MIN = 0.9;
 // DeepSeek throttles per account by REQUESTS, not tokens: the first ~50 calls
 // answer in ~1.7 s, sustained load queues every call for 30–60 s whatever the
 // concurrency (measured 2026-09-11: 1 req/s with 40 in flight). A request
@@ -315,7 +335,7 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
     return { classified, totals, unproven, gruppen_gesamt: rows.length, gruppen: rows.slice(0, GROUPS_MAX) };
   }
 
-  async function classify({ criterion, labels, indices, group_by = "sender", min_letters = 5, sort_by = "count", wait = true }) {
+  async function classify({ criterion, labels, indices, group_by = "sender", min_letters = 5, sort_by = "count", wait = true, maxNew = CLASSIFY_PUBLIC_MAX }) {
     if (!criterion || typeof criterion !== "string") return { error: "criterion fehlt" };
     if (!Array.isArray(labels) || labels.length < 2 || labels.length > 5 || !labels.every((l) => l && typeof l.name === "string" && typeof l.description === "string")) {
       return { error: "labels: 2–5 Einträge mit name und description nötig" };
@@ -340,8 +360,28 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
 
     let job = jobs.get(key);
     let status = "fertig";
+    let partial = false;
+    if (todo.length > maxNew && !(job && !job.finished)) {
+      const cached = scope.length - todo.length;
+      if (!scope.length || cached / scope.length < PARTIAL_MIN) {
+        return {
+          status: "nicht_verfuegbar",
+          kriterium: criterion,
+          briefe_im_umfang: indices.length,
+          regesten_im_umfang: scope.length,
+          klassifiziert: cached,
+          gruppen_gesamt: 0,
+          hinweis:
+            `Nicht ausgeführt: Diese Auswertung müsste ${todo.length} Regesten neu lesen; die öffentliche Version liest höchstens ${maxNew} pro Frage. ` +
+            `Wenn die Frage es zulässt, rufe classify_letters noch einmal mit einem filter auf, der höchstens ${maxNew} Briefe mit Regest übrig lässt ` +
+            `(z.B. sender, year_from/year_to, subject). Sonst sage in einem Satz, dass diese archivweite Auswertung in der öffentlichen Version ` +
+            `nicht verfügbar ist, und wie man die Frage eingrenzen kann (Absender, Zeitraum, Thema). Nenne keine Werkzeugnamen.`,
+        };
+      }
+      partial = true; // the cache answers; the letters it lacks are stated below
+    }
     const otherRunning = [...jobs.values()].find((j) => !j.finished && j.key !== key);
-    if (todo.length && otherRunning && todo.length > SYNC_MAX) {
+    if (!partial && todo.length && otherRunning && todo.length > SYNC_MAX) {
       // The account-wide request budget is the bottleneck: a second archive-
       // wide job would only halve both. Report and let the first finish.
       return {
@@ -352,7 +392,7 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
         klassifiziert: 0,
       };
     }
-    if (todo.length && !(job && !job.finished)) {
+    if (!partial && todo.length && !(job && !job.finished)) {
       if (todo.length <= SYNC_MAX && wait) {
         const failures = await runBatch(key, todo, runCriterion, runLabels, null);
         if (failures) status = `fertig (${failures} Briefe wegen API-Fehlern nicht klassifiziert)`;
@@ -370,8 +410,9 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
     }
     // Re-read whenever letters were missing: a finished earlier job for the
     // same key must not hide the ones just filled in synchronously.
-    const fresh = todo.length ? await readCache(key) : cache;
+    const fresh = todo.length && !partial ? await readCache(key) : cache;
     if (job && !job.finished) status = "laeuft";
+    if (partial) status = "teilweise";
     const sortKey = sort_by && sort_by !== "count" ? sort_by.trim().replace(/\s+/g, "_").toLowerCase() : "count";
     const agg = aggregate(fresh, scope, labels, group_by, min_letters, toNew, sortKey);
     const remaining = scope.length - agg.classified;
@@ -387,7 +428,9 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
       ausstehend: remaining,
       ...(status === "laeuft"
         ? { hinweis: `Hintergrundauftrag läuft (${job.done}/${job.total}${rate ? `, ~${Math.max(1, Math.round(remaining / rate / 60))} min`: ""}). Die Zahlen unten sind ein ZWISCHENSTAND über ${agg.classified} Briefe — das in der Antwort sagen; dieselbe Frage später erneut stellen liefert das vollständige Ergebnis.` }
-        : { hinweis: "Labels beruhen ausschließlich auf dem Regest-Wortlaut; jedes Label ist mit einem Zitat belegt. Anteile beziehen sich auf die bestimmbaren Briefe der Gruppe." }),
+        : status === "teilweise"
+          ? { hinweis: `Ergebnis aus dem Cache über ${agg.classified} von ${scope.length} Briefen mit Regest; ${remaining} neuere oder geänderte Regesten sind in der öffentlichen Version noch nicht ausgewertet. In der Antwort sagen, dass die Zahlen ${agg.classified} Briefe umfassen. Labels beruhen ausschließlich auf dem Regest-Wortlaut.` }
+          : { hinweis: "Labels beruhen ausschließlich auf dem Regest-Wortlaut; jedes Label ist mit einem Zitat belegt. Anteile beziehen sich auf die bestimmbaren Briefe der Gruppe." }),
       verteilung_gesamt: agg.totals,
       davon_ohne_zitat_nicht_belegt: agg.unproven,
       hinweis_belege: "bestimmbar und Anteile zählen nur Labels mit Regest-Zitat; Labels ohne Zitat stehen in davon_ohne_zitat_nicht_belegt.",
@@ -400,5 +443,5 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
 
   const list = () => [...jobs.values()].map((j) => ({ ...j, rate: j.done && !j.finished ? Number((j.done / ((Date.now() - Date.parse(j.started)) / 1000)).toFixed(1)) : undefined }));
 
-  return { classify, jobs: list, SYNC_MAX };
+  return { classify, jobs: list, SYNC_MAX, maxNew: CLASSIFY_PUBLIC_MAX };
 }

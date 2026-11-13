@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
+import { CLASSIFY_PUBLIC_MAX } from "./classify.js";
 import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
@@ -1363,6 +1364,7 @@ app.get("/api/health", (req, res) => {
       builtAt: dataInfo.corpus?.builtAt || null,
       publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
     },
+    classifyPublicMax: Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "off",
     limits: guard.stats(),
   });
 });
@@ -1399,6 +1401,7 @@ console.log(
   `Limits: questions ${limits.rateLimit}, retrieve ${limits.retrieveLimit}, ` +
     `agent runs ${limits.agentRuns.max ?? "unlimited"} at once, messages up to ${limits.maxMessageChars} chars.`
 );
+console.log(`classify_letters: ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? `at most ${CLASSIFY_PUBLIC_MAX} uncached regests per call` : "no cap"}.`);
 if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
 // Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
 // for development only (decided 2026-11).
