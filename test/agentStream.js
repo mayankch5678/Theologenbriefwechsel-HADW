@@ -139,5 +139,15 @@ const long = "Erster Abschnitt der Antwort. ".repeat(10); // > 200 chars
   check(wait && wait.reason === "rate_limit" && wait.seconds === 5 && Date.now() - t0 >= 5000, "8: 429 announced as a 5 s wait, then retried");
   check(out.answer === "Antwort ohne Werkzeug." && client.calls() === 2, "8: answer after the retry");
 }
+{
+  // 9. an unknown argument is refused instead of silently widening the filter
+  const bad = { index: 0, id: "c9", type: "function", function: { name: "filter_letters", arguments: '{"correspondent2":"Bullinger"}' } };
+  const { agent } = await agentWith([[bad], ["Keine Briefe gefunden."]]);
+  const ev = [];
+  await agent.run("Frage", [], { onEvent: (e) => ev.push(e) });
+  const done = ev.find((e) => e.type === "step" && e.phase === "end");
+  const text = JSON.stringify(done || {});
+  check(/Unbekannte Argumente/.test(text) && /correspondent2/.test(text), "9: unknown filter argument refused with the allowed names");
+}
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exit(failures ? 1 : 0);

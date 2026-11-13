@@ -217,6 +217,7 @@ const TOOLS = [
     },
   },
 ];
+const TOOL_ARGS = Object.fromEntries(TOOLS.map((t) => [t.function.name, new Set(Object.keys(t.function.parameters?.properties || {}))]));
 
 const SYSTEM_PROMPT = `Du bist ein Recherche-Assistent für das Briefarchiv der Theologenbriefwechsel im Südwesten des Reichs (1550–1620), Heidelberger Akademie der Wissenschaften. Du beantwortest Fragen, indem du Werkzeuge aufrufst, die das Archiv durchsuchen, filtern und zählen. Antworte in der Sprache der Frage (Deutsch, Englisch oder Französisch), vom ersten Satz an; keine Vorbemerkung in einer anderen Sprache.
 
@@ -742,7 +743,12 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
           emit({ type: "step", phase: "start", index, step: steps, tool: name, label, args });
           if (!result) {
             const fn = tools[name];
+            const unknown = fn ? Object.keys(args).filter((k) => !TOOL_ARGS[name]?.has(k)) : [];
             if (!fn) result = { error: `Unbekanntes Werkzeug ${name}` };
+            // An unknown argument would be ignored and widen the query, e.g.
+            // {correspondent2: "Bullinger"} filtered by Olevian alone, and a call
+            // with only unknown keys returned the whole archive (Qwen, 2026-11-13).
+            else if (unknown.length) result = { error: `Unbekannte Argumente für ${name}: ${unknown.join(", ")}. Erlaubt sind: ${[...TOOL_ARGS[name]].join(", ")}. Bitte mit gültigen Argumenten erneut aufrufen.` };
             else {
               try {
                 const pending = Promise.resolve().then(() => fn(args));
