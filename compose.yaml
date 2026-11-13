@@ -39,10 +39,10 @@ services:
     env_file: .env.production
     environment:
       DATA_ROOT: /data
-      HEALTH_URL: http://app:5055/api/health
+      HEALTH_URL: http://127.0.0.1:${THBW_PORT:-5055}/api/health
     volumes:
       - ${THBW_DATA_ROOT:-./deploy-data}:/data
-    # MongoDB on the host: MONGO_URI=mongodb://host.docker.internal:27017
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # Host network (Linux): reaches a MongoDB that listens on the host's
+    # 127.0.0.1 (MONGO_URI=mongodb://127.0.0.1:27017) and the app's port.
+    network_mode: host
     entrypoint: ["bash", "scripts/refresh-data.sh"]
