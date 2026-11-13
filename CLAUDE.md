@@ -1,6 +1,6 @@
 # ThBw RAG Chatbot: notes for agents working in this repo
 
-`README.md` describes what the chatbot does, its retrieval paths, agent mode, setup and
+`README.md` describes what the chatbot does, its retrieval paths, the agent, the chat UI, setup and
 evaluation. This file adds what an agent needs on top: how to run and check a change,
 where to change what, the guard rails, and the open decisions. The two must agree; if
 you find a contradiction, fix the wrong one rather than adding a note.
@@ -9,10 +9,11 @@ you find a contradiction, fix the wrong one rather than adding a note.
 
 Working prototype on branch `agent-tools`; `main` stops at the eval-harness merge
 (`978eb5b`) and is 24 commits behind. All of Daniel Degen's test questions are answered
-in agent mode, and the chatbot was presented at the 2026-10-01 conference with the
-recording in `Demo/`. Deployment as a public service at https://thbw.hadw-bw.de/chat is
-prepared on `deploy-prep` (public-only data build, Netways for everything, abuse limits,
-Docker, nginx, refresh script; `Docs/DEPLOYMENT.md`); see Open items for what is left.
+by the agent, and the chatbot was presented at the 2026-10-01 conference with the
+recording in `Demo/`. The chat UI streams agent runs under `/chat/`. Deployment as a
+public service at https://thbw.hadw-bw.de/chat is prepared (public-only data build,
+Netways for everything, abuse limits, Docker, nginx, refresh script;
+`Docs/DEPLOYMENT.md`); see Open items for what is left.
 
 ## Running and checking a change
 
@@ -44,8 +45,16 @@ turn them on, so the evals run unthrottled locally. A server started with
 - Generation change: `npm run eval:full`, then read `test/review-latest.md`.
 - Agent change: `npm run eval:agent` (or `-- --only=<id>`), then read
   `test/agent-review-latest.md`. On Netways a run takes about 20 minutes (rate
-  window, see Open items); `EVAL_OUT_DIR` keeps the committed review file untouched. Questions that need a full-archive `classify_letters`
-  run are only fast when the matching cache exists in `data/classify/`.
+  window, see Open items); `EVAL_OUT_DIR` keeps the committed review file untouched.
+  Questions that need a full-archive `classify_letters`
+  run are only fast when the matching cache exists in `data/classify/`. The q6
+  (Versöhnung) criterion is not fixed in the system prompt: a reworded criterion can
+  miss the cache and start a new archive-wide job (it did on 2026-11-13).
+- Agent loop or streaming change: `npm run test:stream` (offline, seconds, no API
+  calls), then ask a question in the browser and press Stop once; the server log must
+  end the run with "stopped by the client … no further model calls".
+- UI change: `public/index.html` is one static page; check it at phone width and under
+  `/chat/` (relative URLs only, see README, Chat UI and streaming).
 - `data/` is gitignored apart from `places.json`, `.gitkeep` and the index `*.meta.json`
   files. A fresh clone must run `build:corpus` and `build:index` (README, Setup) and has
   no classify caches.
@@ -56,6 +65,9 @@ turn them on, so the evals run unthrottled locally. A server started with
 |---|---|
 | Retrieval paths, thresholds, chat prompt, guards, HTTP routes | `server/server.js` (tunables at the top, all env-overridable) |
 | Agent tools, agent system prompt, fixed criteria for Q1 / Q7 / Polemik | `server/agent.js` |
+| Agent loop, streaming events, step labels, citation guard of the agent | `server/agent.js` (`run()`, `describe()`); SSE endpoint `server/agentStream.js` |
+| Chat UI: layout, conversations, citation cards | `public/index.html` |
+| Sub-path the app is served under | `BASE_PATH` in `server/server.js` (default `/chat`) |
 | `classify_letters`: batching, cache reuse, background jobs, 429 handling | `server/classify.js` |
 | Providers, models, thinking settings, batch pool, 429 retries | `server/llm.js`; variables in `.env.example` |
 | Embedding and rerank providers | `server/embed.js`, `server/rerank.js` |
@@ -109,7 +121,7 @@ turn them on, so the evals run unthrottled locally. A server started with
 
 ## Open items
 
-- **Deployment.** Prepared on `deploy-prep` (`Docs/DEPLOYMENT.md`): public-only data,
+- **Deployment.** Prepared (`Docs/DEPLOYMENT.md`): public-only data,
   Netways for chat, batch, embeddings and rerank, abuse limits, no CORS in production,
   Docker image, nginx `/chat/`, refresh script. Not yet on the server; the server admin
   must install Docker/compose, the nginx snippet and the data dir.

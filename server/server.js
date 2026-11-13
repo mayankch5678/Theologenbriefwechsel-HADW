@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
 import { CLASSIFY_PUBLIC_MAX } from "./classify.js";
+import { streamAgent } from "./agentStream.js";
 import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
@@ -1065,6 +1066,20 @@ const guard = createAbuseGuard();
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", trustProxy());
+// Served at https://thbw.hadw-bw.de/chat behind nginx, with or without the
+// prefix stripped: a request under BASE_PATH is routed as if it came to the
+// root, so both proxy setups work (the page itself uses relative URLs only).
+const BASE_PATH = (process.env.BASE_PATH ?? "/chat").replace(/\/+$/, "");
+if (BASE_PATH) {
+  app.use((req, res, next) => {
+    const rest = req.url.slice(BASE_PATH.length);
+    if (!req.url.startsWith(BASE_PATH) || (rest && !/^[/?]/.test(rest))) return next();
+    if (!rest.startsWith("/")) return res.redirect(301, `${BASE_PATH}/${rest}`); // "/chat" -> "/chat/"
+    req.url = rest;
+    next();
+  });
+}
+
 // The public service is same-origin (the UI and the API are both under
 // /chat), so it sends no CORS headers; local development keeps them open.
 if (!PRODUCTION) app.use(cors());
@@ -1247,13 +1262,19 @@ app.post("/api/retrieve", async (req, res) => {
 // curated list below covers the handwritten questions (defined in
 // test/eval.js) and stays useful when fixtures are absent.
 app.get("/api/questions", async (req, res) => {
+  // Shown as cards on the empty conversation screen; the groups below are
+  // listed under them.
+  const featured = [
+    "Fasse den Brief 18494 zusammen.",
+    "Welche Briefe schrieb Kaspar Olevian an Heinrich Bullinger?",
+    "Welches Ereignis wird in den Briefen am häufigsten thematisiert?",
+    "Welche Briefe enthalten die schärfste Polemik?",
+  ];
   const groups = [
     {
-      // Daniel Degen's research questions (2026-09-04) — archive-level
-      // questions the one-shot path cannot answer; the UI switches to the
-      // agent for this group.
-      title: "Archivfragen (Agent-Modus)",
-      agent: true,
+      // Daniel Degen's research questions (2026-09-04, plus emotions and
+      // Polemik) — archive-level questions the one-shot path cannot answer.
+      title: "Archivfragen",
       questions: [
         "Welche Briefe behandeln Nachrichten aus dem Ausland (von Deutschland aus gesehen)?",
         "Welches Ereignis wird in den Briefen am häufigsten thematisiert?",
@@ -1261,6 +1282,8 @@ app.get("/api/questions", async (req, res) => {
         "Suche Briefe, die von Frauen geschrieben wurden",
         "Suche Briefe, deren Regesten unvollständige Sätze enthalten",
         "Welche Briefautoren sind mehr auf konfessionelle (religiöse) Versöhnung und Ausgleich bedacht als auf Abgrenzung?",
+        "Welche Emotionen werden in den Briefen thematisiert? a) Analysiere die Schlagworte. b) Analysiere die Regesten.",
+        "Welche Briefe enthalten die schärfste Polemik?",
       ],
     },
     {
@@ -1290,7 +1313,7 @@ app.get("/api/questions", async (req, res) => {
   } catch {
     /* fixtures not built — curated group alone */
   }
-  res.json({ groups });
+  res.json({ featured, groups });
 });
 
 // Agentic path (server/agent.js): the model drives deterministic tools —
@@ -1338,6 +1361,11 @@ app.post("/api/agent", async (req, res) => {
     res.status(503).json({ error: `Der Agent konnte die Frage nicht bearbeiten (${cause}).`, sources: [] });
   }
 });
+
+// The same run as server-sent events: tool steps live, answer token by
+// token, aborted when the client disconnects (server/agentStream.js). The UI
+// sends every question here; /api/agent stays for the eval harness.
+app.post("/api/agent/stream", streamAgent({ getAgent: () => agent, sanitizeHistory }));
 
 // Background classification jobs (classify_letters over a large scope).
 app.get("/api/agent/jobs", (req, res) => {

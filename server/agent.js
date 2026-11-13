@@ -14,13 +14,27 @@
 // Kept out of server.js on purpose: the one-shot path and its eval stay
 // untouched; this module receives the loaded indexes at startup.
 
-import { readFile, appendFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createClassifier } from "./classify.js";
 import { createBatchPool } from "./llm.js";
 
 const MAX_STEPS = Number(process.env.AGENT_MAX_STEPS || 8);
+// Text the model writes next to a tool call is kept (and shown while
+// streaming) only from this length on: shorter notes are "Ich prüfe das"
+// chatter, longer ones are a first section of the answer (see run()).
+const PARTIAL_MIN = 200;
+// DeepSeek writes its tool-call markup ("<｜｜DSML｜｜ calls> …") as plain text
+// when it wants another tool but may not call one (step limit, tool_choice
+// "none"; seen once, 2026-11-13). Text from there on is never answer text.
+const TOOL_MARKUP = /<｜/;
+// A 429 is the provider's rate window (Netways: account-wide, clears within
+// seconds to a minute), so it gets longer waits than other transient errors,
+// which are retried once after 2 s. Seconds before each further attempt; the
+// OpenAI SDK has already retried twice within about a second by then.
+const RATE_LIMIT_WAITS = [5, 15, 30, 45]; // 95 s in all: longer than the 60 s Netways window (measured 2026-11-13)
 const TOOL_RESULT_MAX_CHARS = 32000; // hard cap per tool message
 const REGEST_SNIPPET = 260;
 const VOLLTEXT_MAX = 8000;
@@ -527,31 +541,81 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     walk(result);
   };
 
-  async function complete(messages, opts = {}) {
-    const attempt = async (n) => {
-      try {
-        return await client.chat.completions.create({
-          ...extra,
-          model,
-          temperature: 0.2,
-          max_tokens: 4096,
-          messages,
-          tools: TOOLS,
-          tool_choice: opts.toolChoice || "auto",
-        });
-      } catch (err) {
-        const transient = !err?.status || err.status >= 500 || err.status === 429;
-        if (n < 1 && transient) {
-          await new Promise((r) => setTimeout(r, 2000));
-          return attempt(n + 1);
-        }
-        throw err;
-      }
+  // Every model call streams. Whether a call is the final answer or a tool
+  // round is only known from its output, so streaming just the "final" call
+  // is not possible; a tool round is simply accumulated here. onText sees
+  // each content delta with the message so far; onRetry({seconds, limited})
+  // fires before a retry, so a caller can drop what it streamed and say why
+  // it waits.
+  async function complete(messages, { toolChoice = "auto", signal, onText, onRetry } = {}) {
+    const body = {
+      ...extra,
+      model,
+      temperature: 0.2,
+      max_tokens: 4096,
+      messages,
+      tools: TOOLS,
+      tool_choice: toolChoice,
+      stream: true,
+      stream_options: { include_usage: true },
     };
-    return attempt(0);
+    for (let attempt = 0; ; attempt++) {
+      const msg = { content: "", tool_calls: [], reasoning_content: "" };
+      let usage = null;
+      try {
+        const stream = await client.chat.completions.create(body, { signal });
+        for await (const chunk of stream) {
+          if (chunk.usage) usage = chunk.usage;
+          const delta = chunk.choices?.[0]?.delta;
+          if (!delta) continue;
+          if (delta.reasoning_content) msg.reasoning_content += delta.reasoning_content;
+          for (const tc of delta.tool_calls || []) {
+            const slot = (msg.tool_calls[tc.index ?? 0] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
+            if (tc.id) slot.id = tc.id;
+            if (tc.function?.name) slot.function.name += tc.function.name;
+            if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+          }
+          if (delta.content) {
+            msg.content += delta.content;
+            onText?.(msg, delta.content);
+          }
+        }
+        // The SDK ends a stream quietly when its signal aborts; a cut-off
+        // message must not pass for a complete one.
+        if (signal?.aborted) throw signal.reason;
+        msg.tool_calls = msg.tool_calls.filter(Boolean);
+        return { msg, usage };
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        const limited = err?.status === 429;
+        const transient = limited || !err?.status || err.status >= 500;
+        const seconds = limited ? RATE_LIMIT_WAITS[attempt] : attempt < 1 ? 2 : undefined;
+        if (!transient || seconds === undefined) throw err;
+        onRetry?.({ seconds, limited });
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, seconds * 1000);
+          signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+        });
+      }
+    }
   }
 
-  async function run(question, history = []) {
+  // One agent run. opts.onEvent (the streaming endpoint) receives, in order:
+  //   {type:"start", id}                  once
+  //   {type:"model", call}                before every model call
+  //   {type:"step", phase:"start", ...}   before a tool runs (tool, label, args)
+  //   {type:"step", phase:"end", ...}     after it (summary, ms, ids it returned)
+  //   {type:"delta", text}                answer text as it is generated
+  //   {type:"reset", text, reason?}       replace the text shown so far
+  //   {type:"wait", seconds, reason}      a model call is retried after a pause (rate_limit | error)
+  // The streamed text is provisional: the returned answer is the one that
+  // counts. opts.signal stops the loop: no model call starts after an abort,
+  // a running one is cancelled, and a running tool is left to finish on its
+  // own (a classify_letters batch still fills its cache).
+  async function run(question, history = [], { signal, onEvent } = {}) {
+    const id = randomUUID().slice(0, 8);
+    const tag = `[agent ${id}]`;
+    const emit = onEvent || (() => {});
     const messages = [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: question }];
     const trace = [];
     const seenIds = new Set();
@@ -562,106 +626,200 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     const partials = [];
     let answer = "";
     let steps = 0;
-    let usage = { prompt_tokens: 0, completion_tokens: 0 };
+    let calls = 0;
+    let aborted = false;
+    let citationRetry = false;
+    const usage = { prompt_tokens: 0, completion_tokens: 0 };
+    const addUsage = (u) => {
+      usage.prompt_tokens += u?.prompt_tokens || 0;
+      usage.completion_tokens += u?.completion_tokens || 0;
+    };
+    // Rejects on abort, so a running tool does not hold the loop.
+    const abortGate = signal
+      ? new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        })
+      : null;
+    abortGate?.catch(() => {});
 
-    for (;;) {
-      const exhausted = steps >= MAX_STEPS;
-      const completion = await complete(messages, exhausted ? { toolChoice: "none" } : {});
-      if (completion.usage) {
-        usage.prompt_tokens += completion.usage.prompt_tokens || 0;
-        usage.completion_tokens += completion.usage.completion_tokens || 0;
-      }
-      const msg = completion.choices[0]?.message;
-      if (!msg) break;
-      if (!msg.tool_calls?.length || exhausted) {
-        answer = msg.content ?? "";
-        break;
-      }
-      steps++;
-      if (msg.content && msg.content.trim().length >= 200) partials.push(msg.content.trim());
-      // Reasoning models want their own reasoning echoed back on the next
-      // turn of a tool loop; harmless for models without it.
-      messages.push({
-        role: "assistant",
-        content: msg.content ?? "",
-        tool_calls: msg.tool_calls,
-        ...(msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
-      });
-      for (const call of msg.tool_calls) {
-        const name = call.function?.name;
-        let args = {};
-        let result;
-        try {
-          args = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
-        } catch {
-          result = { error: "Argumente sind kein gültiges JSON." };
+    // What the client currently shows. A tool round's text is held back until
+    // it is long enough to be a section of the answer (PARTIAL_MIN, the same
+    // rule that keeps it below), so short notes before a tool call never
+    // flash up; a final answer streams from that point on, or in one piece
+    // at the end if it is shorter.
+    let shown = "";
+    async function modelCall(toolChoice) {
+      calls++;
+      emit({ type: "model", call: calls });
+      console.log(`${tag} model call ${calls}${toolChoice === "none" ? " (answer only)" : ""}`);
+      const before = shown;
+      let flushed = false;
+      let markup = false;
+      const show = (text) => {
+        shown += text;
+        emit({ type: "delta", text });
+      };
+      const onText = (msg, text) => {
+        if (markup) return;
+        const cut = msg.content.search(TOOL_MARKUP);
+        if (cut >= 0) {
+          markup = true;
+          const keep = text.slice(0, Math.max(0, text.length - (msg.content.length - cut)));
+          if (flushed && keep) show(keep);
+          return;
         }
-        if (!result) {
-          const fn = tools[name];
-          if (!fn) result = { error: `Unbekanntes Werkzeug ${name}` };
-          else {
-            try {
-              result = await fn(args);
-            } catch (err) {
-              result = { error: String(err?.message || err) };
+        if (flushed) show(text);
+        else if (!msg.tool_calls.length && msg.content.trim().length >= PARTIAL_MIN) {
+          flushed = true;
+          show((shown ? "\n\n" : "") + msg.content);
+        }
+      };
+      const onRetry = ({ seconds, limited }) => {
+        flushed = false;
+        markup = false;
+        console.log(`${tag} model call ${calls}: ${limited ? "rate limited (429)" : "failed"}, retrying in ${seconds} s`);
+        if (shown !== before) {
+          shown = before;
+          emit({ type: "reset", text: shown });
+        }
+        emit({ type: "wait", seconds, reason: limited ? "rate_limit" : "error" });
+      };
+      const { msg, usage: u } = await complete(messages, { toolChoice, signal, onText, onRetry });
+      addUsage(u);
+      const cut = msg.content.search(TOOL_MARKUP);
+      if (cut >= 0) {
+        console.log(`${tag} model call ${calls}: tool-call markup in the text dropped`);
+        msg.content = msg.content.slice(0, cut).trimEnd();
+      }
+      if (!flushed && !msg.tool_calls.length && msg.content) show((shown ? "\n\n" : "") + msg.content);
+      return msg;
+    }
+
+    emit({ type: "start", id });
+    try {
+      for (;;) {
+        if (signal?.aborted) throw signal.reason;
+        const exhausted = steps >= MAX_STEPS;
+        if (exhausted) {
+          // Without this the model still tries to call tools (see TOOL_MARKUP).
+          messages.push({
+            role: "user",
+            content: "Das Limit an Werkzeugschritten ist erreicht. Rufe keine Werkzeuge mehr auf und schreibe jetzt die Antwort auf Grundlage der bisherigen Ergebnisse; sage, was offen bleibt.",
+          });
+        }
+        const msg = await modelCall(exhausted ? "none" : "auto");
+        if (!msg.tool_calls.length || exhausted) {
+          answer =
+            msg.content ||
+            (exhausted
+              ? `Die Recherche hat das Limit von ${MAX_STEPS} Werkzeugschritten erreicht, ohne eine Antwort zu formulieren. Bitte stellen Sie die Frage enger, etwa für ein Land oder einen Zeitraum.`
+              : "");
+          break;
+        }
+        steps++;
+        if (msg.content.trim().length >= PARTIAL_MIN) partials.push(msg.content.trim());
+        // Reasoning models want their own reasoning echoed back on the next
+        // turn of a tool loop; harmless for models without it.
+        messages.push({
+          role: "assistant",
+          content: msg.content,
+          tool_calls: msg.tool_calls.map((c, k) => ({ ...c, id: c.id || `call_${steps}_${k}` })),
+          ...(msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
+        });
+        for (const call of messages[messages.length - 1].tool_calls) {
+          const name = call.function?.name;
+          let args = {};
+          let result;
+          try {
+            args = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
+          } catch {
+            result = { error: "Argumente sind kein gültiges JSON." };
+          }
+          const label = describe(name, args);
+          const index = trace.length;
+          const started = Date.now();
+          emit({ type: "step", phase: "start", index, step: steps, tool: name, label, args });
+          if (!result) {
+            const fn = tools[name];
+            if (!fn) result = { error: `Unbekanntes Werkzeug ${name}` };
+            else {
+              try {
+                const pending = Promise.resolve().then(() => fn(args));
+                pending.catch(() => {});
+                result = await (abortGate ? Promise.race([pending, abortGate]) : pending);
+              } catch (err) {
+                if (signal?.aborted) throw err;
+                result = { error: String(err?.message || err) };
+              }
             }
           }
+          const before = seenIds.size;
+          collectIds(result, seenIds);
+          const ids = [...seenIds].slice(before);
+          let content = JSON.stringify(result);
+          if (content.length > TOOL_RESULT_MAX_CHARS) {
+            content = content.slice(0, TOOL_RESULT_MAX_CHARS) + ` …" (Ergebnis gekürzt; mit limit/offset oder engerem Filter erneut abfragen)`;
+          }
+          const entry = { step: steps, tool: name, args, label, summary: summarize(name, result), ms: Date.now() - started };
+          trace.push(entry);
+          emit({ type: "step", phase: "end", index, ...entry, ids });
+          messages.push({ role: "tool", tool_call_id: call.id, content });
         }
-        collectIds(result, seenIds);
-        let content = JSON.stringify(result);
-        if (content.length > TOOL_RESULT_MAX_CHARS) {
-          content = content.slice(0, TOOL_RESULT_MAX_CHARS) + ` …" (Ergebnis gekürzt; mit limit/offset oder engerem Filter erneut abfragen)`;
-        }
-        trace.push({
-          step: steps,
-          tool: name,
-          args,
-          summary: summarize(name, result),
-        });
-        messages.push({ role: "tool", tool_call_id: call.id, content });
       }
-    }
 
-    if (partials.length && !partials.every((p) => answer.includes(p.slice(0, 80)))) {
-      answer = [...partials.filter((p) => !answer.includes(p.slice(0, 80))), answer].join("\n\n");
-    }
+      if (partials.length && !partials.every((p) => answer.includes(p.slice(0, 80)))) {
+        answer = [...partials.filter((p) => !answer.includes(p.slice(0, 80))), answer].join("\n\n");
+      }
 
-    // Citation guard — same contract as /api/chat: a cited id must have been
-    // in some tool result. One corrective retry, then the answer stands as
-    // produced (the UI shows which ids were actually seen).
-    let citationRetry = false;
-    const invented = extractCitedIds(answer).filter((id) => !seenIds.has(id));
-    if (invented.length) {
-      citationRetry = true;
-      messages.push({ role: "assistant", content: answer });
-      messages.push({
-        role: "user",
-        content:
-          `Deine Antwort nennt Brief-Nummern, die in keinem Werkzeugergebnis vorkamen: ${invented.join(", ")}. ` +
-          `Formuliere die Antwort neu und nenne ausschließlich Brief-Nummern aus den Werkzeugergebnissen. ` +
-          `Antworte direkt, ohne Bezug auf die vorherige Antwort.`,
-      });
-      const completion = await complete(messages, { toolChoice: "none" });
-      answer = completion.choices[0]?.message?.content ?? answer;
+      // Citation guard — same contract as /api/chat: a cited id must have been
+      // in some tool result. One corrective retry, then the answer stands as
+      // produced (the UI shows which ids were actually seen). The provisional
+      // text the client streamed is replaced by the corrected one.
+      const invented = extractCitedIds(answer).filter((x) => !seenIds.has(x));
+      if (invented.length) {
+        citationRetry = true;
+        console.log(`${tag} citation guard: ${invented.join(", ")} not in any tool result, retrying`);
+        messages.push({ role: "assistant", content: answer });
+        messages.push({
+          role: "user",
+          content:
+            `Deine Antwort nennt Brief-Nummern, die in keinem Werkzeugergebnis vorkamen: ${invented.join(", ")}. ` +
+            `Formuliere die Antwort neu und nenne ausschließlich Brief-Nummern aus den Werkzeugergebnissen. ` +
+            `Antworte direkt, ohne Bezug auf die vorherige Antwort.`,
+        });
+        shown = "";
+        emit({ type: "reset", text: "", reason: "citation", invented });
+        const msg = await modelCall("none");
+        answer = msg.content || answer;
+      }
+    } catch (err) {
+      if (!signal?.aborted) throw err;
+      aborted = true;
+      answer = shown;
+      console.log(`${tag} stopped by the client after ${calls} model calls and ${trace.length} tool calls; no further model calls`);
     }
 
     // Ids are five digits (years are four): a bare number the model put in a
     // table counts as a citation for the source cards if a tool returned it.
     const bare = [...answer.matchAll(/\b(\d{5})\b/g)].map((m) => m[1]);
-    const cited = [...new Set([...extractCitedIds(answer), ...bare])].filter((id) => seenIds.has(id));
+    const cited = [...new Set([...extractCitedIds(answer), ...bare])].filter((x) => seenIds.has(x));
+    const citedSet = new Set(cited);
     // Every cited id ships as a source card (the eval treats a cited id
     // without a source as invented); uncited seen ids fill up to the cap.
-    const ordered = [...cited, ...[...seenIds].filter((id) => !cited.includes(id))].slice(0, Math.max(SOURCES_MAX, cited.length));
-    const sources = ordered.map((id) => {
-      const r = records[byId.get(id)];
+    const ordered = [...cited, ...[...seenIds].filter((x) => !citedSet.has(x))].slice(0, Math.max(SOURCES_MAX, cited.length));
+    const sources = ordered.map((x) => {
+      const r = records[byId.get(x)];
       return {
         id: r.id,
         url: r.url,
-        reasons: cited.includes(id) ? ["in der Antwort zitiert"] : ["vom Agenten gesichtet"],
+        cited: citedSet.has(x),
+        reasons: citedSet.has(x) ? ["in der Antwort zitiert"] : ["vom Agenten gesichtet"],
         long: r.long,
         dateDisplay: r.dateDisplay,
         senders: r.senders,
         recipients: r.recipients,
+        placesSent: r.placesSent || [],
         regest: r.regest,
         regestSynthetic: Boolean(r.regestSynthetic),
         cmif: r.cmif,
@@ -671,12 +829,13 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
         inContext: true,
       };
     });
+    if (!aborted) console.log(`${tag} answered: ${steps} tool rounds, ${calls} model calls, ${cited.length} letters cited`);
 
     // Every agent run is logged (server/agentLog.js: AGENT_LOG, LOG_DIR):
     // after the 2026-09-04 demo nobody could reconstruct what had been asked.
-    log({ at: new Date().toISOString(), question, steps, usage, citationRetry, cited, trace, answer });
+    log({ at: new Date().toISOString(), id, question, steps, usage, citationRetry, ...(aborted ? { aborted } : {}), cited, trace, answer });
 
-    return { answer, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources };
+    return { id, answer, aborted, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources };
   }
 
   return { run, tools, TOOLS, jobs: classifier.jobs };
@@ -688,7 +847,7 @@ function summarize(name, result) {
     case "search_letters":
       return `${result.treffer_gesamt} Treffer` + (result.erkannte_schlagworte?.length ? `, Schlagworte: ${result.erkannte_schlagworte.slice(0, 3).join(", ")}` : "");
     case "filter_letters":
-      return `${result.gesamt} Briefe (Seite ab ${result.offset})`;
+      return `${result.gesamt} Briefe` + (result.offset ? ` (ab Treffer ${result.offset + 1})` : "");
     case "count_by":
       return `${result.briefe_im_filter} Briefe im Filter, ${result.briefe_mit_wert} mit Wert, ${result.verschiedene_werte} Werte; Top: ` + (result.gruppen || []).slice(0, 3).map((g) => `${g.wert} (${g.briefe})`).join(", ");
     case "list_values":
@@ -701,5 +860,79 @@ function summarize(name, result) {
       return `Brief ${result.id}: ${result.zitierzeile}`;
     default:
       return "";
+  }
+}
+
+// Short German label for a tool call, shown while the step runs ("Filtere
+// Briefe: 1563") and kept in the trace.
+const FIELD_LABELS = {
+  subject: "Schlagwort", subject_group: "Schlagwort-Kategorie", sender: "Absender", recipient: "Empfänger",
+  year: "Jahr", decade: "Jahrzehnt", place_sent: "Absendeort", place_received: "Zielort",
+  keyword_person: "erwähnter Person", keyword_place: "erwähntem Ort", land_sent: "Land des Absendeorts",
+  land_mentioned: "erwähntem Land", land: "Land",
+};
+const LIST_LABELS = {
+  subject: "Schlagworte", sender: "Absender", recipient: "Empfänger", place_sent: "Absendeorte",
+  place_received: "Zielorte", keyword_person: "erwähnte Personen", keyword_place: "erwähnte Orte", land: "Länder",
+};
+
+function describeFilter(f) {
+  if (!f || typeof f !== "object") return "";
+  const q = (v) => `„${String(v)}“`;
+  const parts = [];
+  if (f.sender) parts.push(`von ${q(f.sender)}`);
+  if (f.recipient) parts.push(`an ${q(f.recipient)}`);
+  if (f.correspondent) parts.push(`mit ${q(f.correspondent)}`);
+  if (f.sender_female === true) parts.push("von Frauen");
+  if (f.recipient_female === true) parts.push("an Frauen");
+  if (f.year_from && f.year_to) parts.push(f.year_from === f.year_to ? String(f.year_from) : `${f.year_from}–${f.year_to}`);
+  else if (f.year_from) parts.push(`ab ${f.year_from}`);
+  else if (f.year_to) parts.push(`bis ${f.year_to}`);
+  if (f.place_sent) parts.push(`aus ${q(f.place_sent)}`);
+  if (f.place_received) parts.push(`nach ${q(f.place_received)}`);
+  if (f.land_sent) parts.push(`aus ${q(f.land_sent)}`);
+  if (f.subject) parts.push(`Schlagwort ${q(f.subject)}`);
+  if (Array.isArray(f.subject_any) && f.subject_any.length) {
+    parts.push(f.subject_any.length === 1 ? `Schlagwort ${q(f.subject_any[0])}` : `${f.subject_any.length} Schlagworte`);
+  }
+  if (f.subject_group) parts.push(`Kategorie ${q(f.subject_group)}`);
+  if (f.keyword_person) parts.push(`erwähnt ${q(f.keyword_person)}`);
+  if (f.keyword_place) parts.push(`erwähnt ${q(f.keyword_place)}`);
+  if (f.land_mentioned) parts.push(`erwähnt ${q(f.land_mentioned)}`);
+  if (f.regest_contains) parts.push(`Regest enthält ${q(f.regest_contains)}`);
+  if (f.has_regest === true) parts.push("mit Regest");
+  if (f.has_regest === false) parts.push("ohne Regest");
+  if (f.has_volltext === true) parts.push("mit Transkription");
+  if (f.mentions_foreign === true) parts.push("mit Orten im Ausland");
+  if (f.sent_from_foreign === true) parts.push("aus dem Ausland");
+  if (f.regest_issue === true) parts.push("mit Regest-Befund");
+  return parts.join(", ");
+}
+
+function describe(name, args = {}) {
+  const clip = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + " …" : s);
+  switch (name) {
+    case "search_letters":
+      return `Durchsuche Briefe nach „${clip(String(args.query || ""), 70)}“`;
+    case "filter_letters": {
+      const d = describeFilter(args);
+      return d ? `Filtere Briefe: ${d}` : "Filtere Briefe im ganzen Archiv";
+    }
+    case "count_by": {
+      const d = describeFilter(args.filter);
+      return `Zähle Briefe nach ${FIELD_LABELS[args.by] || args.by}${args.subject_group ? ` (${args.subject_group})` : ""}${d ? `: ${d}` : ""}`;
+    }
+    case "list_values":
+      return `Suche ${LIST_LABELS[args.field] || args.field}${args.contains ? ` mit „${clip(String(args.contains), 40)}“` : ""}`;
+    case "classify_letters": {
+      const d = describeFilter(args.filter);
+      return `Lese Regesten ${d ? `(${d})` : "im ganzen Archiv"}: „${clip(String(args.criterion || ""), 80)}“`;
+    }
+    case "regest_issues":
+      return "Prüfe Befunde der Regest-Qualitätsprüfung";
+    case "read_letter":
+      return `Lese Brief ${args.id}`;
+    default:
+      return String(name);
   }
 }

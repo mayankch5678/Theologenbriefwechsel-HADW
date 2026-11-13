@@ -11,18 +11,22 @@ https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
 
 ## Status (2026-11-13)
 
-- All of Daniel Degen's test questions are answered in agent mode: the six of
+- All of Daniel Degen's test questions are answered by the agent: the six of
   2026-09-04, question 7 (emotions: Schlagworte vs. Regest) and the "schärfste
   Polemik" question. Their full-archive `classify_letters` runs are cached
-  locally under `data/classify/` (see Agent mode).
+  locally under `data/classify/` (see Agent).
 - The chatbot was presented at the 2026-10-01 conference with the recording in
   `Demo/`.
-- Deployment is prepared (branch `deploy-prep`): a public-only data build
-  (`PUBLIC_ONLY=1`) checked against MongoDB, Netways for generation,
-  embeddings and rerank, abuse limits, a cap on new archive-wide classify runs,
-  configurable logging, a Docker image, an nginx snippet for `/chat` and a data
-  refresh script. Before going live: rotate the keys, and raise the Netways Qwen
-  limit (about 33,000 tokens a minute, measured 2026-11-13; Deployment below).
+- The chat UI sends every question to the agent and streams the run: one input
+  box, research steps as they happen, the answer token by token, a Stop
+  button, conversations kept in the browser, cited letters as cards (see Chat
+  UI and streaming). It runs under a sub-path such as `/chat/`.
+- Deployment is prepared: a public-only data build (`PUBLIC_ONLY=1`) checked
+  against MongoDB, Netways for generation, embeddings and rerank, abuse limits,
+  a cap on new archive-wide classify runs, configurable logging, a Docker image,
+  an nginx snippet for `/chat` and a data refresh script. Before going live:
+  rotate the keys, and raise the Netways Qwen limit (about 33,000 tokens a
+  minute, measured 2026-11-13; Deployment below).
 
 ## What it does
 
@@ -31,8 +35,10 @@ https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
   embedding neighbours + transcription passages)
 - Answers in German, English, or French — matches the query language. The
   keyword paths and the evaluation set are German-only.
-- Resolves follow-up questions: prior turns are rewritten into a self-contained
-  query before retrieval, so "und was schrieb er 1563?" works
+- Resolves follow-up questions: the last three question/answer pairs go with
+  each question, so "und was schrieb er 1563?" works (the agent reads them as
+  conversation; the one-shot `/api/chat` rewrites the question into a
+  self-contained query before retrieval)
 - Cites every claim with a Brief ID; refuses to answer when evidence is insufficient
 - Serves only `offen` records — never `intern`, asserted by the eval harness on every run
 
@@ -98,7 +104,8 @@ npm run build:index
 npm start
 ```
 
-Then open http://localhost:5055.
+Then open http://localhost:5055 (the same page is served at
+http://localhost:5055/chat/, see Chat UI and streaming).
 
 `build:corpus` writes `data/corpus.jsonl` + `data/fulltext.jsonl` (read-only against
 MongoDB). `build:index` embeds the corpus into `data/embeddings.bin` and records
@@ -148,14 +155,16 @@ never touched.
 4. **Embedding neighbours** and **transcription passages** — capped, floored,
    reranked; supplements only.
 
-## Agent mode (`POST /api/agent`)
+## Agent (`POST /api/agent`)
 
 The one-shot path above cannot answer archive-level questions — "which event
 is discussed most often", "letters written by women", "which Bible passage is
 cited most with the Eucharist" — because no top-K sample stands in for the
-whole archive. In agent mode (checkbox in the UI, or `POST /api/agent` with the
-same body as `/api/chat`) the model drives deterministic tools over the same
-public indexes and decides the next step itself (`server/agent.js`):
+whole archive. The agent (`server/agent.js`) answers every question from the
+UI (`POST /api/agent/stream`, below) and `POST /api/agent` (same body as
+`/api/chat`, one JSON response; used by the eval). The model drives
+deterministic tools over the same public indexes and decides the next step
+itself:
 
 | Tool | What it does |
 |---|---|
@@ -169,14 +178,17 @@ public indexes and decides the next step itself (`server/agent.js`):
 
 Guard rails are the same as `/api/chat`: tools only ever see `offen` letters,
 and an answer may cite only ids that some tool result contained (one
-corrective retry). The response carries the tool trace (`agent.trace`), shown
-in the UI as "Rechercheschritte"; every run is logged to `agent-log.jsonl` in
-`LOG_DIR` (default `DATA_DIR`): `AGENT_LOG=full` (development default) keeps
-question, trace and answer, `questions` (production default) only the question,
-time, run id, steps, tools, number of cited letters and whether the run was
-stopped, `off` nothing; no mode stores a client address. `AGENT_MAX_STEPS` (8) caps the loop. A question
-answered from a cached `classify_letters` run takes one step (the Polemik
-question: 1 step, 8 s on 2026-11-13).
+corrective retry). The response carries the tool trace (`agent.trace`, each
+step with a German label, result summary and duration), shown in the UI as
+"Rechercheschritte"; every run is logged to `agent-log.jsonl` in `LOG_DIR`
+(default `DATA_DIR`): `AGENT_LOG=full` (development default) keeps question,
+trace and answer, `questions` (production default) only the question, time, run
+id, steps, tools, number of cited letters and whether the run was stopped,
+`off` nothing; no mode stores a client address. `AGENT_MAX_STEPS` (8) caps the
+loop; at the limit the model is told to answer from what it has (DeepSeek
+otherwise wrote its raw tool-call markup as the answer). A question answered
+from a cached `classify_letters` run takes one step (the Polemik question:
+1 step, 8 s on 2026-11-13).
 
 `classify_letters` is what answers questions about stance, tone or tendency
 ("which authors lean towards reconciliation rather than demarcation"): no
@@ -196,7 +208,7 @@ archive-wide job runs at a time. The finished result is cached under
 `data/classify/` (gitignored, so a fresh clone starts without caches); a later
 question whose criterion shares most words with a cached one and whose labels
 match by description reuses that cache instead of starting over. Progress:
-`GET /api/agent/jobs`, also shown under the chat.
+`GET /api/agent/jobs`, also shown above the chat input.
 
 In the public service a visitor cannot start such a job: with
 `CLASSIFY_PUBLIC_MAX` (300 under `NODE_ENV=production`, otherwise off) a call
@@ -249,12 +261,70 @@ precision against the gold fixtures — and writes `test/agent-review-latest.md`
 with every trace and answer for human grading. Hard failures (an `intern`
 letter, an id no tool returned) exit 1.
 
+`npm run test:stream` (`test/agentStream.js`, offline, about 5 s) drives the
+agent loop with a scripted model client and checks the streaming events the
+UI relies on: held-back tool-round notes, dropped tool-call markup, the step
+limit, the citation-guard reset, Stop during a model call and during a tool,
+and the wait after a 429.
+
 Corpus fields added for this (rebuild with `npm run build:corpus`; the
 embedded `text` is unchanged, so `build:index` is not needed): `senderIds`,
 `recipientIds`, `senderFemale`, `recipientFemale` (from `people.weiblich`),
 `keywordSubjectGroups` (subject category, from `saches.typ` → `sachgruppes`).
 `keywordPeople` is now populated — letters reference persons through the
 `zitiernames` collection, which the corpus build previously did not resolve.
+
+## Chat UI and streaming (`POST /api/agent/stream`)
+
+`public/index.html` is a single static page (inline CSS and JS, no build
+step). Every question goes to the agent; there is no mode switch. The
+endpoint takes the `/api/agent` body and answers with server-sent events,
+one `data: {json}` line per event:
+
+| Event | When |
+|---|---|
+| `start` | run id |
+| `model` | before every model call (the UI shows "Plane die Recherche …" / "Wertet die Ergebnisse aus …") |
+| `step` `phase:"start"` | a tool starts: `tool`, `args`, German `label` ("Filtere Briefe: 1563") |
+| `step` `phase:"end"` | the tool finished: `summary`, `ms`, `ids` of the public letters it returned |
+| `delta` | answer text as it is generated |
+| `reset` | replace the text shown so far (`reason:"citation"` when the citation guard rewrites the answer) |
+| `wait` | a model call is retried after a pause (`reason:"rate_limit"` on a 429: waits of 3, 8 and 15 s) |
+| `done` | the final answer, `sources` and the `agent` object of `/api/agent` (trace, citedIds, usage, jobs) |
+| `error` | the run failed; message in German |
+
+Every model call of the loop streams, because only its output shows whether it
+is a tool round or the answer. Text the model writes next to a tool call
+reaches the browser only from 200 characters on (the length from which it is
+kept as a first section of the answer), so short "Ich prüfe …" notes never
+flash up. The streamed text is provisional: when an answer cites an id no
+tool returned, the guard's corrective retry is streamed after a `reset` and
+the UI says that the answer was rewritten; the answer in `done` is the one
+that counts. While streaming, "Brief 12345" becomes a link only once a tool
+has returned that letter; in the final answer a number no tool returned is
+marked as unverified.
+
+Stop aborts the request. The server notices the closed connection, cancels
+the running model call and starts no further one (the log line says "stopped
+by the client … no further model calls"); a running tool is not awaited, so a
+synchronous `classify_letters` batch finishes in the background and fills
+its cache. A comment line every 15 s keeps proxies from closing a long step;
+the response sets `X-Accel-Buffering: no` so nginx passes events through.
+
+Conversations are stored only in the visitor's browser (`localStorage`, one
+key per conversation; the page works without it). The sidebar lists them
+newest first, with delete (button or right-click, with undo). Follow-ups send
+the last three completed question/answer pairs, as before. Cited letters are
+shown as cards linking to `https://thbw.hadw-bw.de/brief/{id}`.
+
+**Sub-path.** The page uses relative URLs only. The server routes requests
+under `BASE_PATH` (default `/chat`) as if they came to the root and
+redirects `/chat` to `/chat/`, so nginx may forward the prefix or strip it:
+
+```nginx
+location /chat/ { proxy_pass http://127.0.0.1:5055; }    # prefix kept
+location /chat/ { proxy_pass http://127.0.0.1:5055/; }   # prefix stripped
+```
 
 ## Evaluation
 
@@ -355,7 +425,8 @@ scripts/
   refresh-data.sh      the whole refresh: build, check, test, switch, restart
 server/
   server.js            Express API — hybrid retrieval, follow-up rewriting, generation
-  agent.js             agent mode: tools, system prompt, tool-use loop (/api/agent)
+  agent.js             agent: tools, system prompt, streaming tool-use loop (/api/agent)
+  agentStream.js       POST /api/agent/stream: the agent run as server-sent events
   classify.js          classify_letters: map-reduce over regests, cache, background job, public cap
   llm.js               chat and batch model providers
   config.js            DATA_DIR, LOG_DIR, PUBLIC_ONLY, .env loading
@@ -364,12 +435,13 @@ server/
   abuse.js             rate limits, concurrency cap, size limits
   agentLog.js          agent log modes
 public/
-  index.html           Chat UI
+  index.html           Chat UI (single static page; conversations in localStorage)
 rerank/
   server.py            Cross-encoder rerank sidecar (uv project)
 test/
   eval.js              Retrieval / end-to-end evaluation harness
   agentEval.js         Agent evaluation
+  agentStream.js       Offline check of the agent loop's streaming events
   baseline.json        Committed metric baseline
   calibrateRerank.js   Calibrates RERANK_MIN (per rerank provider)
   *.test.js            Unit tests (npm test)
@@ -392,6 +464,15 @@ data/                  Generated artefacts and caches (development data dir), gi
 - No login and no admin role. The public service holds public letters only, so it
   needs none; editors who want intern letters or archive-wide classify runs use a
   development setup (or a later admin mode).
+- Every question now takes the agent path: on ten simple questions (2026-11-13)
+  it took 61 s in total against 36 s for `/api/chat` (two model calls instead
+  of one), with the first research step on screen after about 1.5 s. On
+  letter, correspondence and fact questions it matched or beat `/api/chat`;
+  on "Welche Briefe erwähnen Gicht?" it widened the question to Podagra and
+  left part of the list unnamed (precision 42% vs 77% against the regest
+  gold).
+- Conversations live only in the browser that asked them; there is no server
+  copy and no sharing.
 - Generation is a cloud call: the retrieved *public* letters and the question go to
   the configured provider on every question (Netways in production; DeepSeek or
   Zhipu only in development), and `classify_letters` sends public regests to the

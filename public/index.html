@@ -2,301 +2,519 @@
 <html lang="de">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
 <link rel="icon" href="data:," />
-<title>ThBw Briefarchiv – Chatbot (Prototyp)</title>
+<title>Recherche-Assistent – Theologenbriefwechsel</title>
 <style>
+  /* Tokens follow the THBW site (thbw.hadw-bw.de): Academy blue, warm grey
+     page, white panels, Open Sans with Helvetica fallback. */
   :root {
-    --bg: #f6f4ef;
+    --bg: #f6f5f3;
     --panel: #ffffff;
-    --ink: #2b2620;
-    --muted: #7a7266;
-    --accent: #7a3b2e;
-    --accent-soft: #efe2dc;
-    --border: #e4ddd2;
+    --side: #eceae8;
+    --side-hover: #e2dfdb;
+    --side-active: #d9e5f1;
+    --ink: #2e2e2e;
+    --ink-2: #4a4a4a;
+    --muted: #6b6b6b;
+    --line: #dcd8d2;
+    --line-soft: #e9e6e1;
+    --accent: #0063af;
+    --accent-hover: #00548f;
+    --accent-ink: #ffffff;
+    --accent-soft: #e5eef7;
+    --q-bg: #e5eef7;
+    --code-bg: #efece7;
+    --warn: #8a5300;
+    --warn-soft: #fbf1df;
+    --ok: #2e7d4f;
+    --shadow: 0 1px 2px rgba(40, 35, 30, 0.06), 0 2px 8px rgba(40, 35, 30, 0.05);
+    --font: "Open Sans", "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --side-w: 272px;
+    --thread-w: 760px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181b;
+      --panel: #1f2226;
+      --side: #1b1d21;
+      --side-hover: #262a2f;
+      --side-active: #23364a;
+      --ink: #e7e5e1;
+      --ink-2: #d2cfca;
+      --muted: #9d9992;
+      --line: #34383e;
+      --line-soft: #2a2d32;
+      --accent: #7db8ec;
+      --accent-hover: #9ccaf2;
+      --accent-ink: #0c1a27;
+      --accent-soft: #1f3044;
+      --q-bg: #243446;
+      --code-bg: #2a2d33;
+      --warn: #e3b26a;
+      --warn-soft: #3a2f1e;
+      --ok: #7cc79a;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
   body {
     margin: 0;
-    font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-    background: var(--bg);
+    font-family: var(--font);
+    font-size: 15px;
+    line-height: 1.5;
     color: var(--ink);
-    display: flex;
-    justify-content: center;
-    min-height: 100vh;
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
   }
-  .app {
-    width: 100%;
-    max-width: 880px;
+  button, textarea, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  a { color: var(--accent); }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); height: 100vh; height: 100dvh; }
+
+  /* ---- sidebar: conversations ---- */
+  .sidebar {
+    background: var(--side);
+    border-right: 1px solid var(--line);
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    min-height: 0;
   }
-  aside.suggestions {
-    width: 250px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border);
-    padding: 20px 14px;
-    overflow-y: auto;
-    height: 100vh;
-    box-sizing: border-box;
+  .brand { padding: 18px 18px 12px; }
+  .brand a { text-decoration: none; display: block; }
+  .brand .name { font-size: 1.12rem; font-weight: 600; color: var(--accent); letter-spacing: 0.005em; }
+  .brand .sub { font-size: 0.8rem; color: var(--muted); margin-top: 1px; }
+  .new-chat {
+    margin: 4px 12px 10px;
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--ink);
+    box-shadow: var(--shadow);
   }
-  aside.suggestions h2 {
-    font-size: 0.8rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+  .side-label { font-size: 0.82rem; font-weight: 600; color: var(--ink-2); padding: 10px 18px 6px; }
+  .conv-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .conv-empty { color: var(--muted); font-size: 0.85rem; padding: 4px 10px; }
+  .conv {
+    display: flex; align-items: center;
+    border-radius: 8px;
+    margin: 1px 0;
+  }
+  .conv:focus-within { background: var(--side-hover); }
+  .conv.active { background: var(--side-active); }
+  .conv-open {
+    flex: 1; min-width: 0;
+    text-align: left;
+    background: none; border: 0;
+    padding: 8px 4px 8px 10px;
+    font-size: 0.88rem;
+    color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .conv-del {
+    flex: none;
+    width: 30px; height: 30px;
+    margin-right: 4px;
+    display: grid; place-items: center;
+    border: 0; border-radius: 6px;
+    background: none;
     color: var(--muted);
-    margin: 0 0 10px;
+    opacity: 0;
   }
-  aside.suggestions button {
-    display: block;
-    width: 100%;
+  .conv:focus-within .conv-del, .conv.active .conv-del { opacity: 1; }
+  .side-foot { padding: 10px 18px 14px; font-size: 0.76rem; color: var(--muted); border-top: 1px solid var(--line); }
+  .side-foot a { color: inherit; }
+
+  /* ---- main column ---- */
+  .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .topbar {
+    flex: none;
+    height: 52px;
+    display: flex; align-items: center; gap: 6px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+  }
+  .topbar h1 {
+    flex: 1; min-width: 0;
+    margin: 0;
+    font-size: 0.95rem; font-weight: 600;
+    color: var(--ink-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .icon-btn {
+    width: 36px; height: 36px;
+    display: grid; place-items: center;
+    border: 0; border-radius: 8px;
+    background: none;
+    color: var(--ink-2);
+  }
+  .only-narrow { display: none; }
+  .archive-link { font-size: 0.85rem; color: var(--muted); text-decoration: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 8px; }
+  .archive-link svg.i { width: 15px; height: 15px; }
+
+  .scroller { position: relative; flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+  .thread { max-width: calc(var(--thread-w) + 48px); margin: 0 auto; padding: 24px 24px 32px; }
+
+  /* ---- empty conversation: welcome + example questions ---- */
+  .empty { padding: 6vh 0 24px; }
+  .empty h2 { font-size: 1.55rem; font-weight: 600; margin: 0 0 10px; color: var(--ink); letter-spacing: -0.005em; }
+  .empty .lead { color: var(--ink-2); margin: 0 0 24px; max-width: 640px; font-size: 1rem; line-height: 1.6; }
+  .featured { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .featured button, .q-group button {
     text-align: left;
     background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 0.92rem;
+    line-height: 1.4;
     color: var(--ink);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 8px 10px;
-    margin-bottom: 8px;
-    font-size: 0.82rem;
-    line-height: 1.35;
-    cursor: pointer;
+    box-shadow: var(--shadow);
   }
-  aside.suggestions button:hover { border-color: var(--accent); color: var(--accent); }
-  aside.suggestions details { margin-bottom: 10px; }
-  aside.suggestions summary {
+  .featured button { display: flex; flex-direction: column; justify-content: flex-start; }
+  .featured .kind { display: block; font-size: 0.82rem; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
+  .more-q { margin-top: 22px; }
+  .more-q > summary, .q-group > summary { cursor: pointer; color: var(--ink-2); font-weight: 600; font-size: 0.9rem; padding: 6px 0; }
+  .q-group { margin: 4px 0 4px 14px; }
+  .q-group > summary { font-weight: 500; }
+  .q-group .qs { display: grid; gap: 6px; padding: 4px 0 10px; }
+  .q-group button { box-shadow: none; padding: 8px 12px; font-size: 0.86rem; }
+
+  /* ---- one question/answer turn ---- */
+  .turn { padding-bottom: 28px; }
+  .q { display: flex; justify-content: flex-end; margin-bottom: 14px; }
+  .q .bubble {
+    max-width: min(85%, 620px);
+    background: var(--q-bg);
+    border-radius: 18px 18px 4px 18px;
+    padding: 10px 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 1rem;
+    color: var(--ink);
+  }
+  .a { min-width: 0; }
+
+  /* research steps (live while running, collapsed afterwards) */
+  .steps { margin: 0 0 10px; }
+  .steps > summary {
+    list-style: none;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 8px 4px 0;
     cursor: pointer;
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--muted);
-    margin-bottom: 8px;
+    font-size: 0.86rem;
+    color: var(--ink-2);
     user-select: none;
   }
-  aside.suggestions summary:hover { color: var(--accent); }
-  @media (max-width: 900px) { aside.suggestions { display: none; } }
-  /* Conversation outline: one tick per asked question. No border, no
-     expansion — hovering a tick pops a floating label next to it, clicking
-     jumps to that question. */
-  nav.outline {
-    width: 26px;
-    flex-shrink: 0;
-    height: 100vh;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding: 18px 4px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-  }
-  nav.outline button.outline-entry {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    background: none;
-    border: none;
-    padding: 5px 0;
-    cursor: pointer;
-  }
-  nav.outline button.outline-entry .tick {
-    width: 14px;
-    height: 2px;
-    background: var(--muted);
+  .steps > summary::-webkit-details-marker { display: none; }
+  .steps > summary .chev { display: grid; place-items: center; width: 16px; height: 16px; transition: transform 0.15s; color: var(--muted); }
+  .steps > summary .chev svg.i { width: 16px; height: 16px; }
+  .steps[open] > summary .chev { transform: rotate(90deg); }
+  .steps > summary .title { font-weight: 500; color: var(--ink-2); }
+  .steps > summary .meta { color: var(--muted); }
+  .step-list { list-style: none; margin: 2px 0 0 7px; padding: 0 0 4px 16px; border-left: 2px solid var(--line-soft); }
+  .step { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 0.86rem; }
+  .step:first-child { border-top: 0; }
+  .step .st-icon { flex: none; width: 18px; height: 18px; margin-top: 1px; display: grid; place-items: center; color: var(--ok); }
+  .step .st-icon svg.i { width: 16px; height: 16px; stroke-width: 2.2; }
+  .step.err .st-icon { color: var(--warn); }
+  .step .st-body { min-width: 0; flex: 1; }
+  .step .st-label { color: var(--ink); overflow-wrap: anywhere; }
+  .step .st-sum { color: var(--muted); overflow-wrap: anywhere; }
+  .thinking { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.86rem; padding: 6px 12px 8px; }
+  .steps .thinking { margin: 0 0 6px 7px; padding: 6px 0 2px 16px; border-left: 2px solid var(--line-soft); }
+  .spin { flex: none; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .solo-thinking { padding: 4px 0 10px; }
+  .notice { display: flex; gap: 8px; align-items: flex-start; font-size: 0.84rem; color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 7px 10px; margin: 0 0 10px; }
+  .notice svg.i { width: 16px; height: 16px; margin-top: 2px; }
+
+  /* answer text (Markdown) */
+  .md { font-size: 1rem; line-height: 1.65; color: var(--ink); overflow-wrap: anywhere; }
+  .md > :first-child { margin-top: 0; }
+  .md p { margin: 0 0 0.7em; }
+  .md h3 { font-size: 1.25rem; font-weight: 600; line-height: 1.35; margin: 1.5em 0 0.5em; }
+  .md h4 { font-size: 1.0625rem; font-weight: 600; line-height: 1.4; margin: 1.4em 0 0.4em; }
+  .md strong { font-weight: 600; }
+  .md h5 { font-size: 0.95rem; margin: 0.9em 0 0.35em; }
+  .md ul, .md ol { margin: 0.2em 0 0.8em; padding-left: 1.4em; }
+  .md li { margin: 0.25em 0; }
+  .md blockquote { margin: 0 0 0.8em; padding: 2px 0 2px 14px; border-left: 3px solid var(--line); color: var(--ink-2); }
+  .md hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+  .md code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); padding: 1px 4px; border-radius: 4px; }
+  .md pre { background: var(--code-bg); padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
+  .md pre code { background: none; padding: 0; }
+  .md .table-wrap { overflow-x: auto; margin: 0.4em 0 0.9em; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .md table { border-collapse: collapse; width: 100%; font-size: 0.9rem; line-height: 1.45; }
+  .md th, .md td { padding: 6px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line-soft); overflow-wrap: normal; }
+  .md th { font-weight: 600; background: var(--bg); white-space: nowrap; }
+  .md tr:last-child td { border-bottom: 0; }
+  .md td:not(.num) { min-width: 4.5em; }
+  .md th.num, .md td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .md a.ref { color: var(--accent); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); white-space: nowrap; }
+  .md .ref.pending { white-space: nowrap; }
+  .md .ref.bad { white-space: nowrap; border-bottom: 1px dotted var(--warn); cursor: help; }
+  .md.streaming > p:last-child::after, .md.streaming > h3:last-child::after, .md.streaming > h4:last-child::after,
+  .md.streaming > h5:last-child::after, .md.streaming > ul:last-child > li:last-child::after, .md.streaming > ol:last-child > li:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 0.5em; height: 1.05em;
+    margin-left: 2px;
+    vertical-align: -0.15em;
+    background: var(--accent);
     border-radius: 1px;
+    animation: blink 1s steps(2, start) infinite;
   }
-  nav.outline button.outline-entry:hover .tick { background: var(--accent); height: 3px; }
-  #outline-tip {
-    position: fixed;
-    display: none;
-    z-index: 50;
+  @keyframes blink { to { visibility: hidden; } }
+
+  /* cited letters */
+  .cites { margin-top: 14px; }
+  .cites-head { font-size: 0.82rem; font-weight: 600; color: var(--ink-2); margin-bottom: 8px; }
+  .cite-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+  .cite-card {
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 0;
+    padding: 9px 12px 10px;
     background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 2px 10px rgba(43,38,32,0.12);
-    padding: 7px 12px;
-    font-size: 0.82rem;
-    color: var(--ink);
-    max-width: 360px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    pointer-events: none;
-  }
-  @media (max-width: 900px) { nav.outline { display: none; } }
-  /* Markdown inside answer bubbles */
-  .bubble p { margin: 0 0 0.6em; }
-  .bubble p:last-child { margin-bottom: 0; }
-  .bubble ol, .bubble ul { margin: 0.3em 0 0.6em; padding-left: 1.4em; }
-  .bubble li { margin-bottom: 0.35em; }
-  .bubble a { color: var(--accent); }
-  .bubble code { background: #f2ede4; padding: 0 3px; border-radius: 3px; font-size: 0.85em; }
-  header {
-    padding: 20px 24px 14px;
-    border-bottom: 1px solid var(--border);
-  }
-  header h1 { font-size: 1.25rem; margin: 0 0 4px; }
-  header p { margin: 0; color: var(--muted); font-size: 0.85rem; }
-  #log {
-    flex: 1;
-    overflow-y: auto;
-    padding: 20px 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-  .msg { max-width: 100%; }
-  .msg.user .bubble {
-    background: var(--accent);
-    color: white;
-    margin-left: auto;
-  }
-  .msg.user { display: flex; }
-  .bubble {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    padding: 12px 16px;
+    border: 1px solid var(--line);
     border-radius: 10px;
-    max-width: 75%;
-    white-space: pre-wrap;
-    line-height: 1.5;
+    text-decoration: none;
+    color: var(--ink);
+    transition: border-color 0.12s, background 0.12s;
   }
-  .msg.bot .bubble { max-width: 100%; }
-  .sources {
-    margin-top: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .source {
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 8px;
-    padding: 10px 12px;
+  .cite-card.hl { border-color: var(--accent); }
+  .cite-card.hl { background: var(--accent-soft); }
+  .cc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .cc-id { font-weight: 600; color: var(--accent); font-size: 0.9rem; }
+  .cc-top svg.i { width: 14px; height: 14px; color: var(--muted); }
+  .cc-who { font-size: 0.86rem; line-height: 1.35; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  .cc-meta { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cites-more { margin-top: 8px; background: none; border: 0; padding: 4px 0; color: var(--accent); font-size: 0.86rem; font-weight: 600; }
+  .seen { margin-top: 10px; font-size: 0.86rem; }
+  .seen > summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
+  .seen ul { list-style: none; margin: 6px 0 0; padding: 0; columns: 2 280px; column-gap: 18px; }
+  .seen li { break-inside: avoid; padding: 2px 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .seen li a { text-decoration: none; font-weight: 600; margin-right: 4px; }
+
+  /* answer footer: copy, retry, status */
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 0 -8px; min-height: 30px; }
+  .act {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 0; background: none;
+    padding: 5px 8px;
+    border-radius: 7px;
+    color: var(--muted);
     font-size: 0.82rem;
   }
-  .source .head {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    align-items: baseline;
+  .act svg.i { width: 15px; height: 15px; }
+  .status-tag { font-size: 0.82rem; color: var(--warn); padding: 0 6px; }
+  .err-box { color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 9px 12px; font-size: 0.92rem; margin-top: 6px; overflow-wrap: anywhere; }
+
+  /* conversation outline: one tick per question, wide screens only */
+  .outline { position: absolute; right: 22px; top: 72px; display: flex; flex-direction: column; gap: 2px; max-height: calc(100% - 220px); overflow-y: auto; padding: 4px; }
+  .outline button { width: 22px; height: 12px; border: 0; background: none; display: grid; place-items: center; padding: 0; }
+  .outline button span { width: 14px; height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--muted) 45%, transparent); transition: background 0.12s, width 0.12s; }
+  .outline button.cur span { background: var(--accent); width: 18px; }
+  .tip { position: fixed; z-index: 40; max-width: 260px; padding: 6px 10px; border-radius: 8px; background: var(--ink); color: var(--bg); font-size: 0.8rem; line-height: 1.35; pointer-events: none; }
+
+  /* ---- composer ---- */
+  .composer-wrap { position: relative; flex: none; padding: 0 24px 12px; }
+  .composer-wrap::before { content: ""; position: absolute; left: 0; right: 0; top: -28px; height: 28px; background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
+  .composer-inner { max-width: var(--thread-w); margin: 0 auto; }
+  .jobs { margin: 0 0 8px; display: grid; gap: 6px; }
+  .job { display: flex; align-items: center; gap: 10px; font-size: 0.82rem; color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px 7px 12px; }
+  .job .job-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .job .bar { display: block; height: 4px; border-radius: 2px; background: var(--line-soft); margin-top: 5px; overflow: hidden; }
+  .job .bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.4s; }
+  .job .act { flex: none; }
+  .composer {
+    display: flex; align-items: flex-end; gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 8px 8px 8px 16px;
+    box-shadow: var(--shadow);
   }
-  .source .head a {
-    color: var(--accent);
-    font-weight: 600;
-    text-decoration: none;
+  .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+  .composer textarea {
+    flex: 1; min-width: 0;
+    border: 0; outline: 0; resize: none;
+    background: transparent;
+    font-size: 16px; line-height: 1.5;
+    padding: 6px 0;
+    max-height: 200px;
   }
-  .source .head a:hover { text-decoration: underline; }
-  .badge {
-    font-size: 0.7rem;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    white-space: nowrap;
-  }
-  .badge.intern { background: #f3e2c2; color: #7a5a1e; }
-  .source .meta { color: var(--muted); margin: 4px 0; }
-  .source .snippet { margin-top: 4px; }
-  details.cmif summary { cursor: pointer; color: var(--muted); font-size: 0.78rem; margin-top: 4px; }
-  details.cmif pre {
-    white-space: pre-wrap;
-    background: #f2ede4;
-    padding: 8px;
-    border-radius: 6px;
-    font-size: 0.72rem;
-    overflow-x: auto;
-  }
-  form {
-    display: flex;
-    gap: 10px;
-    padding: 16px 24px 20px;
-    border-top: 1px solid var(--border);
-  }
-  input[type="text"] {
-    flex: 1;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    font-size: 0.95rem;
-    font-family: inherit;
-  }
-  button {
-    padding: 12px 20px;
-    border-radius: 8px;
-    border: none;
+  .composer textarea::placeholder { color: var(--muted); }
+  .send {
+    flex: none;
+    width: 38px; height: 38px;
+    display: grid; place-items: center;
+    border: 0; border-radius: 50%;
     background: var(--accent);
-    color: white;
-    font-size: 0.95rem;
-    cursor: pointer;
-    font-family: inherit;
+    color: var(--accent-ink);
   }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .status { color: var(--muted); font-size: 0.85rem; font-style: italic; }
-  /* Agent mode: toggle in the form, tool trace under the answer, tables */
-  form label.mode { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; color: #555; white-space: nowrap; cursor: pointer; }
-  .trace { margin: 8px 0 4px; font-size: 0.82rem; color: #555; }
-  .trace summary { cursor: pointer; }
-  .trace ol { margin: 6px 0 0; padding-left: 22px; }
-  .trace li { margin: 3px 0; }
-  .trace code { background: #f1f1f1; padding: 1px 4px; border-radius: 3px; font-size: 0.78rem; }
-  .bubble table { border-collapse: collapse; margin: 6px 0; font-size: 0.9rem; }
-  .bubble th, .bubble td { border: 1px solid #ddd; padding: 3px 8px; text-align: left; vertical-align: top; }
-  .bubble th { background: #f5f5f5; }
-  #jobs { font-size: 0.82rem; color: #7a4a3a; padding: 4px 0 0; }
+  .send:disabled { background: var(--line); color: var(--panel); cursor: default; }
+  .send svg.i { width: 18px; height: 18px; stroke-width: 2.2; }
+  .send.stop { background: var(--ink); color: var(--bg); }
+  .foot { margin: 7px 4px 0; font-size: 0.75rem; color: var(--muted); text-align: center; }
+  .foot-short { display: none; }
+
+  /* context menu and toast */
+  .menu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14); }
+  .menu button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: 7px; font-size: 0.88rem; }
+  .menu button:focus-visible { background: var(--side-hover); }
+  .toast { position: fixed; z-index: 60; left: 50%; bottom: 96px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 16px; border-radius: 10px; background: var(--ink); color: var(--bg); font-size: 0.88rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2); max-width: calc(100vw - 32px); }
+  .toast button { border: 0; background: none; color: inherit; font-weight: 700; padding: 3px 8px; border-radius: 6px; text-decoration: underline; }
+  .scrim { display: none; }
+
+  /* Hover only where there is a pointer: on a touch screen a tapped button
+     would keep its hover look. */
+  @media (hover: hover) {
+    .new-chat:hover { border-color: var(--accent); color: var(--accent); }
+    .conv:hover { background: var(--side-hover); }
+    .conv:hover .conv-del { opacity: 1; }
+    .conv-del:hover { color: var(--ink); background: var(--line-soft); }
+    .icon-btn:hover { background: var(--side-hover); }
+    .archive-link:hover { color: var(--accent); background: var(--side-hover); }
+    .featured button:hover, .q-group button:hover { border-color: var(--accent); color: var(--accent); }
+    .more-q > summary:hover, .q-group > summary:hover, .seen > summary:hover { color: var(--accent); }
+    .md a.ref:hover { border-bottom-color: var(--accent); }
+    .cite-card:hover { border-color: var(--accent); }
+    .act:hover { background: var(--side-hover); color: var(--ink); }
+    .outline button:hover span { background: var(--accent); width: 18px; }
+    .send:hover:not(:disabled) { background: var(--accent-hover); }
+    .menu button:hover { background: var(--side-hover); }
+  }
+
+  /* ---- narrow screens: sidebar becomes a drawer ---- */
+  @media (max-width: 1180px) { .outline { display: none; } }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: minmax(0, 1fr); }
+    .sidebar {
+      position: fixed; z-index: 30; top: 0; bottom: 0; left: 0;
+      width: min(86vw, 300px);
+      transform: translateX(-100%);
+      visibility: hidden;
+      transition: transform 0.2s ease, visibility 0s 0.2s;
+    }
+    .app.drawer .sidebar { transform: none; visibility: visible; box-shadow: 0 0 32px rgba(0, 0, 0, 0.2); transition: transform 0.2s ease; }
+    .app.drawer .scrim { display: block; position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.32); }
+    .only-narrow { display: grid; }
+    .archive-link .label { display: none; }
+    .topbar { padding: 0 8px; }
+    .thread { padding: 18px 16px 32px; }
+    .composer-wrap { padding: 0 12px 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+    .featured { grid-template-columns: 1fr; }
+    .empty { padding-top: 3vh; }
+    .empty h2 { font-size: 1.3rem; }
+    .q .bubble { max-width: 90%; }
+    .foot { font-size: 0.7rem; }
+    .foot-long { display: none; }
+    .foot-short { display: inline; }
+    .conv-del { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.001ms !important; transition: none !important; }
+  }
 </style>
 </head>
 <body>
-<aside class="suggestions" id="suggestions">
-  <h2>Beispielfragen</h2>
-</aside>
-<nav class="outline" id="outline" aria-label="Gestellte Fragen">
-</nav>
-<div class="app">
-  <header>
-    <h1>ThBw Briefarchiv – Chatbot (Prototyp)</h1>
-    <p>Suche läuft lokal (Ollama), Antwortgenerierung über die DeepSeek-API (Cloud). Jede Antwort ist mit den zugrunde liegenden Briefen belegt — folgen Sie den Links zum Originaleintrag, um sie gegenzuprüfen.</p>
-  </header>
-  <div id="log"></div>
-  <div id="jobs" hidden></div>
-  <div id="outline-tip"></div>
-  <form id="form">
-    <input id="input" type="text" placeholder="Frage zum Briefarchiv stellen…" autocomplete="off" />
-    <label class="mode" title="Mehrstufige Recherche: das Modell filtert, zählt und liest Briefe über das ganze Archiv (langsamer, für Zähl- und Metadatenfragen)"><input type="checkbox" id="agentMode" /> Agent-Modus</label>
-    <button id="send" type="submit">Senden</button>
-  </form>
-</div>
-<script>
-const log = document.getElementById('log');
-const form = document.getElementById('form');
-const input = document.getElementById('input');
-const sendBtn = document.getElementById('send');
-const agentMode = document.getElementById('agentMode');
-const jobsBox = document.getElementById('jobs');
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar" aria-label="Gespräche">
+    <div class="brand">
+      <a href="https://thbw.hadw-bw.de/" title="Zur Datenbank der Theologenbriefwechsel">
+        <div class="name">Theologenbriefwechsel</div>
+        <div class="sub">Recherche-Assistent · Prototyp</div>
+      </a>
+    </div>
+    <button class="new-chat" id="newChat" type="button">
+      <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      Neues Gespräch
+    </button>
+    <div class="side-label">Gespräche</div>
+    <nav class="conv-list" id="convList"></nav>
+    <div class="side-foot" id="sideFoot">Gespräche werden nur in diesem Browser gespeichert.</div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
 
-// A classify_letters call over the whole archive keeps running after the
-// answer; show its progress so the user knows when to ask again.
-let jobsTimer = null;
-function renderJobs(jobs) {
-  const running = (jobs || []).filter((j) => !j.finished);
-  const done = (jobs || []).filter((j) => j.finished);
-  if (!running.length && !done.length) { jobsBox.hidden = true; return; }
-  jobsBox.hidden = false;
-  jobsBox.textContent = [
-    ...running.map((j) => `Hintergrundauftrag läuft: „${j.criterion.slice(0, 60)}…“ ${j.done}/${j.total} Briefe${j.rate ? ` (${j.rate}/s, noch ~${Math.max(1, Math.round((j.total - j.done) / j.rate / 60))} min)` : ''}`),
-    ...done.map((j) => `Hintergrundauftrag fertig: „${j.criterion.slice(0, 60)}…“ (${j.total} Briefe${j.error ? ', abgebrochen: ' + j.error : ''}) – Frage erneut stellen für das vollständige Ergebnis.`),
-  ].join('\n');
-  if (running.length && !jobsTimer) {
-    jobsTimer = setInterval(async () => {
-      try {
-        const r = await fetch('/api/agent/jobs');
-        const { jobs } = await r.json();
-        renderJobs(jobs);
-        if (!jobs.some((j) => !j.finished)) { clearInterval(jobsTimer); jobsTimer = null; }
-      } catch (_) { /* keep polling */ }
-    }, 10000);
-  }
-}
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn only-narrow" id="menuBtn" type="button" aria-label="Gespräche anzeigen" aria-controls="sidebar" aria-expanded="false">
+        <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <h1 id="convTitle">Neues Gespräch</h1>
+      <a class="archive-link" href="https://thbw.hadw-bw.de/" target="_blank" rel="noopener" title="Datenbank der Theologenbriefwechsel in neuem Tab">
+        <span class="label">Zum Archiv</span>
+        <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+      </a>
+      <button class="icon-btn only-narrow" id="newChatTop" type="button" aria-label="Neues Gespräch">
+        <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </header>
+
+    <div class="scroller" id="scroller">
+      <div class="thread" id="thread"></div>
+    </div>
+    <nav class="outline" id="outline" aria-label="Fragen in diesem Gespräch"></nav>
+
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div class="jobs" id="jobs" hidden></div>
+        <form class="composer" id="form">
+          <label class="sr-only" for="input">Frage zum Briefarchiv</label>
+          <textarea id="input" rows="1" placeholder="Frage zum Briefarchiv stellen …" enterkeyhint="send" autocomplete="off"></textarea>
+          <button class="send" id="send" type="submit" aria-label="Senden" title="Senden (Enter)" disabled></button>
+        </form>
+        <p class="foot" id="foot"><span class="foot-long">Antworten erzeugt ein Sprachmodell aus Regesten und Metadaten des öffentlichen Archivs; sie können Fehler enthalten. Jede Brief-Nummer führt zum Originaleintrag.</span><span class="foot-short">KI-Antwort, kann Fehler enthalten · Brief-Nummern führen zum Original</span></p>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="sr-only" id="live" aria-live="polite"></div>
+
+<script>
+'use strict';
+// ThBw Recherche-Assistent: one input box, every question goes to the agent
+// over server-sent events (api/agent/stream). Conversations live in this
+// browser's localStorage only. All URLs are relative so the page works
+// under a sub-path (https://thbw.hadw-bw.de/chat/).
+
+const LETTER_URL = 'https://thbw.hadw-bw.de/brief/';
+const HISTORY_TURNS = 3;          // question/answer pairs sent for follow-ups, as before
+const HISTORY_CHARS = 2000;       // the server keeps 700 per entry (sanitizeHistory)
+const CARDS_SHOWN = 8;            // cited-letter cards before "show all"
+
+const $ = (id) => document.getElementById(id);
+const app = $('app'), thread = $('thread'), scroller = $('scroller'), input = $('input'), sendBtn = $('send');
+
+const ICONS = {
+  send: '<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+  retry: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5"/>',
+  ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+};
+const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -304,303 +522,869 @@ function el(tag, cls, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const nf = new Intl.NumberFormat('de-DE');
+function fmtSecs(ms) {
+  const s = ms / 1000;
+  if (s < 10) return s.toFixed(1).replace('.', ',') + ' s';
+  if (s < 60) return Math.round(s) + ' s';
+  return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+}
+const coarse = window.matchMedia('(pointer: coarse)').matches;
 
-// Minimal Markdown renderer for the answer bubbles — the model emits
-// **bold**, numbered/dashed lists and inline code. Escapes HTML first, so
-// nothing from the model is ever interpreted as markup. Brief numbers
-// become links to the archive record.
-function renderMarkdown(md) {
-  const esc = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const inline = (s) => s
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/Brief (\d{3,6})(?!\d)/g, '<a href="https://thbw.hadw-bw.de/brief/$1" target="_blank" rel="noopener">Brief $1</a>');
-  const lines = esc.split('\n');
+// ---------------------------------------------------------------------------
+// Storage: an index of conversations plus one key per conversation, so two
+// tabs working on different conversations do not overwrite each other. Every
+// access is wrapped; without localStorage the page keeps working in memory.
+const KEY_INDEX = 'thbw.chat.index.v1';
+const KEY_ACTIVE = 'thbw.chat.active.v1';
+const KEY_DISMISSED = 'thbw.chat.dismissedJobs.v1';
+const keyConv = (id) => `thbw.chat.conv.v1.${id}`;
+const store = {
+  get(key) {
+    try { const v = localStorage.getItem(key); return v === null ? null : JSON.parse(v); } catch { return null; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (err) { return err; }
+  },
+  del(key) {
+    try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+  },
+};
+const isQuota = (err) => err && (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014);
+
+const memory = new Map(); // id -> conversation (the source of truth while the page runs)
+let index = [];           // [{id, title, updated}], newest first
+
+function validConv(c) {
+  return c && typeof c.id === 'string' && Array.isArray(c.turns) && c.turns.every((t) => t && typeof t.q === 'string');
+}
+function loadIndex() {
+  const raw = store.get(KEY_INDEX);
+  index = Array.isArray(raw) ? raw.filter((x) => x && typeof x.id === 'string' && typeof x.title === 'string') : [];
+  index.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+}
+function getConv(id) {
+  if (memory.has(id)) return memory.get(id);
+  const c = store.get(keyConv(id));
+  if (!validConv(c)) return null;
+  for (const t of c.turns) {
+    for (const k of ['steps', 'cited', 'seen']) if (!Array.isArray(t[k])) t[k] = [];
+    if (typeof t.text !== 'string') t.text = '';
+    if (!['done', 'stopped', 'error', 'running'].includes(t.status)) t.status = 'done';
+    // A turn that was still running when the page closed lost its stream.
+    if (t.status === 'running') { t.status = 'stopped'; t.interrupted = true; }
+  }
+  if (typeof c.title !== 'string') c.title = c.turns[0] ? c.turns[0].q.slice(0, 120) : '';
+  memory.set(id, c);
+  return c;
+}
+function persist(conv) {
+  conv.updated = Date.now();
+  const entry = { id: conv.id, title: conv.title, updated: conv.updated };
+  index = [entry, ...index.filter((x) => x.id !== conv.id)];
+  // On a full quota, drop the oldest other conversations until it fits.
+  for (let i = 0; i < 50; i++) {
+    const r = store.set(keyConv(conv.id), conv);
+    if (r === true) break;
+    if (!isQuota(r)) break;
+    const victim = [...index].reverse().find((x) => x.id !== conv.id);
+    if (!victim) break;
+    index = index.filter((x) => x.id !== victim.id);
+    memory.delete(victim.id);
+    store.del(keyConv(victim.id));
+  }
+  store.set(KEY_INDEX, index);
+}
+
+// ---------------------------------------------------------------------------
+// Markdown for answers. HTML is escaped first, so nothing the model writes is
+// ever markup. "Brief 18494" links to the archive record when a tool returned
+// that letter; while streaming, an id no tool has returned yet stays plain,
+// and in the final answer it is marked as unverified.
+function refHtml(text, id, ctx) {
+  if (ctx.seen.has(id)) {
+    const m = ctx.meta.get(id);
+    const title = m ? ` title="${esc([m.who, m.date, m.place].filter(Boolean).join(' · '))}"` : '';
+    return `<a class="ref" data-id="${id}" href="${LETTER_URL}${id}" target="_blank" rel="noopener"${title}>${text}</a>`;
+  }
+  if (!ctx.final) return `<span class="ref pending">${text}</span>`;
+  return `<span class="ref bad" title="Diese Brief-Nummer kam in keinem Rechercheergebnis vor und ist nicht belegt.">${text}</span>`;
+}
+
+function inline(s, ctx) {
+  const held = [];
+  const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
+  s = s.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
+  s = s.replace(/\bBrief\s+(?:Nr\.?\s*)?(\d{3,6})(?!\d)/gi, (m, id) => hold(refHtml(m, id, ctx)));
+  // A bare five-digit number counts as a citation only where the server
+  // counted it as one (a cited id some tool returned, e.g. in a table).
+  // (no lookbehind: Safari before 16.4 cannot parse it, and the whole script would fail)
+  if (ctx.final) s = s.replace(/(^|[^\d.,/])\b(\d{5})\b(?![.,]\d)/g, (m, pre, id) => (ctx.cited.has(id) ? pre + hold(refHtml(id, id, ctx)) : m));
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*\w])\*(?!\s)([^*]+?)\*(?!\*)/g, '$1<em>$2</em>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
+}
+
+function renderMarkdown(md, ctx) {
+  const lines = esc(md).split('\n');
   const out = [];
-  let list = null; // 'ol' | 'ul' | null
-  let table = false;
+  let list = null;   // 'ul' | 'ol'
+  let table = null;  // rows
+  let quote = null;  // lines
+  let code = null;   // lines
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  const closeTable = () => { if (table) { out.push('</table>'); table = false; } };
+  const closeTable = () => {
+    if (!table) return;
+    const [head, ...rows] = table;
+    // Columns of counts and shares are right-aligned so place values line up.
+    const isNum = (c) => /\d/.test(c) && /^[\s\d.,%‰+\-–~≈()]+$/.test(c);
+    const num = head.map((_, i) => rows.length > 0 && rows.every((r) => !r[i] || isNum(r[i])));
+    const cls = (i) => (num[i] ? ' class="num"' : '');
+    out.push('<div class="table-wrap"><table><thead><tr>' + head.map((c, i) => `<th${cls(i)}>${inline(c, ctx)}</th>`).join('') + '</tr></thead><tbody>' +
+      rows.map((r) => '<tr>' + r.map((c, i) => `<td${cls(i)}>${inline(c, ctx)}</td>`).join('') + '</tr>').join('') + '</tbody></table></div>');
+    table = null;
+  };
+  const closeQuote = () => { if (quote) { out.push('<blockquote>' + quote.map((l) => `<p>${inline(l, ctx)}</p>`).join('') + '</blockquote>'); quote = null; } };
+  const closeAll = () => { closeList(); closeTable(); closeQuote(); };
   for (const line of lines) {
-    // Pipe tables (the agent answers count questions as tables): a row is
-    // |a|b|, the |---|---| separator is skipped, the first row is the header.
-    if (/^\s*\|.*\|\s*$/.test(line)) {
-      closeList();
-      if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue;
-      const cells = line.trim().slice(1, -1).split('|').map((c) => c.trim());
-      if (!table) { out.push('<table>'); table = true; out.push('<tr>' + cells.map((c) => `<th>${inline(c)}</th>`).join('') + '</tr>'); }
-      else out.push('<tr>' + cells.map((c) => `<td>${inline(c)}</td>`).join('') + '</tr>');
+    if (code) {
+      if (/^\s*```/.test(line)) { out.push(`<pre><code>${code.join('\n')}</code></pre>`); code = null; } else code.push(line);
+      continue;
+    }
+    if (/^\s*```/.test(line)) { closeAll(); code = []; continue; }
+    // A row is |a|b|; inside an open table a row still arriving (no closing
+    // pipe yet while streaming) counts too, so it does not flash up as text.
+    if (/^\s*\|.*\|\s*$/.test(line) || (table && /^\s*\|/.test(line))) {
+      closeList(); closeQuote();
+      if (/^\s*\|[\s:|-]+\|?\s*$/.test(line)) continue; // |---|---|
+      let row = line.trim().slice(1);
+      if (row.endsWith('|')) row = row.slice(0, -1);
+      (table ||= []).push(row.split('|').map((c) => c.trim()));
       continue;
     }
     closeTable();
-    const olm = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    const ulm = line.match(/^\s*[-•*]\s+(.*)$/);
-    if (olm) {
-      if (list !== 'ol') { closeList(); out.push('<ol>'); list = 'ol'; }
-      out.push(`<li>${inline(olm[1])}</li>`);
-    } else if (ulm) {
-      if (list !== 'ul') { closeList(); out.push('<ul>'); list = 'ul'; }
-      out.push(`<li>${inline(ulm[1])}</li>`);
-    } else {
-      closeList();
-      if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+    const q = line.match(/^\s*&gt;\s?(.*)$/);
+    if (q) { closeList(); (quote ||= []).push(q[1]); continue; }
+    closeQuote();
+    const h = line.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (h) { closeList(); const n = Math.min(5, Math.max(3, h[1].length + 1)); out.push(`<h${n}>${inline(h[2], ctx)}</h${n}>`); continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { closeList(); out.push('<hr>'); continue; }
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    const ul = line.match(/^\s*[-•*+]\s+(.*)$/);
+    if (ol || ul) {
+      const kind = ol ? 'ol' : 'ul';
+      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${inline((ol || ul)[1], ctx)}</li>`);
+      continue;
     }
+    if (!line.trim()) { closeList(); continue; }
+    closeList();
+    out.push(`<p>${inline(line, ctx)}</p>`);
   }
-  closeList();
-  closeTable();
+  if (code) out.push(`<pre><code>${code.join('\n')}</code></pre>`);
+  closeAll();
   return out.join('');
 }
 
-const outline = document.getElementById('outline');
-const outlineTip = document.getElementById('outline-tip');
+// ---------------------------------------------------------------------------
+// One turn on screen. The same view renders a stored turn and a live one;
+// the live run calls its methods as events arrive.
+const who = (s) => {
+  const from = (s.senders || []).join(', ');
+  const to = (s.recipients || []).join(', ');
+  return from || to ? `${from || '?'} → ${to || '?'}` : '';
+};
+const compactSource = (s) => ({ id: String(s.id), who: who(s), date: s.dateDisplay || '', place: (s.placesSent || []).join(', '), regest: s.hasRegest && s.regest ? s.regest.slice(0, 320) : '' });
 
-function addUserMessage(text) {
-  const msg = el('div', 'msg user');
-  msg.appendChild(el('div', 'bubble', text));
-  log.appendChild(msg);
-  log.scrollTop = log.scrollHeight;
-  // Outline entry: tick when collapsed, question text on hover, click jumps
-  // back to this question (the answer follows right below it).
-  const entry = el('button', 'outline-entry');
-  entry.type = 'button';
-  entry.appendChild(el('span', 'tick'));
-  entry.addEventListener('click', () => {
-    log.scrollTop = msg.offsetTop - log.offsetTop - 8;
-  });
-  // Floating label next to the tick (position:fixed escapes the narrow
-  // scrolling column, which would clip an absolutely positioned tooltip).
-  entry.addEventListener('mouseenter', () => {
-    const r = entry.getBoundingClientRect();
-    outlineTip.textContent = text;
-    outlineTip.style.left = (r.right + 10) + 'px';
-    outlineTip.style.top = r.top + 'px';
-    outlineTip.style.display = 'block';
-  });
-  entry.addEventListener('mouseleave', () => { outlineTip.style.display = 'none'; });
-  outline.appendChild(entry);
-}
+const toolCount = (n) => `${n} ${n === 1 ? 'Werkzeugaufruf' : 'Werkzeugaufrufe'}`;
 
-// Only the letters that were actually in the model's context are shown as
-// the evidence for the answer; further retrieval candidates the model never
-// saw are collapsed separately, so the source cards can't overstate what
-// the answer is based on.
-function addBotMessage(answer, sources, agent) {
-  const msg = el('div', 'msg bot');
-  const bubble = el('div', 'bubble');
-  bubble.innerHTML = renderMarkdown(answer);
-  msg.appendChild(bubble);
+function buildTurn(turn, convIndex) {
+  const root = el('section', 'turn');
+  root.dataset.index = convIndex;
+  const q = el('div', 'q');
+  q.appendChild(el('div', 'bubble', turn.q));
+  root.appendChild(q);
+  const a = el('div', 'a');
+  root.appendChild(a);
 
-  // Agent mode: what the model actually did, step by step — every tool call
-  // with its arguments and what came back. This is the audit trail that
-  // makes a multi-step answer checkable.
-  if (agent && agent.trace && agent.trace.length) {
-    const det = document.createElement('details');
-    det.className = 'trace';
-    const secs = Math.round((agent.ms || 0) / 1000);
-    det.appendChild(el('summary', null, `Rechercheschritte (${agent.trace.length} Werkzeugaufrufe, ${secs} s)`));
-    const ol = document.createElement('ol');
-    for (const t of agent.trace) {
-      const li = document.createElement('li');
-      const code = el('code', null, `${t.tool}(${JSON.stringify(t.args)})`);
-      li.appendChild(code);
-      li.appendChild(document.createTextNode(' → ' + (t.summary || '')));
-      ol.appendChild(li);
-    }
-    det.appendChild(ol);
-    msg.appendChild(det);
+  let stepsBox = null, stepList = null, stepsMeta = null, stepsTitle = null, thinkingRow = null;
+  let userToggled = false;
+  const answer = el('div', 'md');
+  let notice = null;
+  a.appendChild(answer);
+  const view = { root, turn, rows: [] };
+
+  function ensureSteps() {
+    if (stepsBox) return;
+    stepsBox = el('details', 'steps');
+    stepsBox.open = turn.status === 'running';
+    const sum = el('summary');
+    sum.innerHTML = `<span class="chev">${icon('chev')}</span>`;
+    stepsTitle = el('span', 'title', turn.status === 'running' ? 'Recherchiert' : 'Rechercheschritte');
+    stepsMeta = el('span', 'meta');
+    sum.append(stepsTitle, stepsMeta);
+    sum.addEventListener('click', () => { userToggled = true; });
+    stepList = el('ol', 'step-list');
+    stepsBox.append(sum, stepList);
+    a.insertBefore(stepsBox, a.firstChild);
+  }
+  function stepRow(s, done) {
+    const li = el('li', 'step' + (s.error ? ' err' : ''));
+    const ic = el('span', 'st-icon');
+    ic.innerHTML = done ? icon(s.error ? 'warn' : 'check') : '<span class="spin"></span>';
+    const body = el('div', 'st-body');
+    body.appendChild(el('div', 'st-label', done ? s.label : `${s.label} …`));
+    const sum = el('div', 'st-sum', done ? [s.summary, s.ms >= 100 ? fmtSecs(s.ms) : ''].filter(Boolean).join(' · ') : '');
+    body.appendChild(sum);
+    if (s.call) body.title = s.call; // the raw tool call, for whoever checks the trace
+    li.append(ic, body);
+    return li;
+  }
+  function setThinking(label) {
+    if (thinkingRow) thinkingRow.remove();
+    thinkingRow = null;
+    if (!label) return;
+    thinkingRow = el('div', 'thinking');
+    thinkingRow.innerHTML = '<span class="spin"></span>';
+    thinkingRow.appendChild(el('span', null, label));
+    if (stepsBox) stepsBox.appendChild(thinkingRow);
+    else { thinkingRow.classList.add('solo-thinking'); a.insertBefore(thinkingRow, answer); }
   }
 
-  const cited = (sources || []).filter((s) => s.inContext !== false);
-  const extra = (sources || []).filter((s) => s.inContext === false);
-
-  if (cited.length) {
-    msg.appendChild(renderSourceList(cited));
-  }
-  if (extra.length) {
-    const det = document.createElement('details');
-    det.appendChild(el('summary', 'status', `Weitere Kandidaten aus der Suche (${extra.length}) – nicht in der Antwort berücksichtigt`));
-    det.appendChild(renderSourceList(extra));
-    msg.appendChild(det);
-  }
-
-  log.appendChild(msg);
-  // Scroll to the TOP of the answer, not the bottom of the log: the reader
-  // starts at the answer and scrolls down into the source cards. Explicit
-  // container scroll after layout — scrollIntoView left the view stranded
-  // mid-list when the answer was taller than the viewport.
-  requestAnimationFrame(() => {
-    log.scrollTop = msg.offsetTop - log.offsetTop - 8;
-  });
-}
-
-function renderSourceList(sources) {
-    const box = el('div', 'sources');
-    sources.forEach((s, i) => {
-      const card = el('div', 'source');
-
-      const head = el('div', 'head');
-      const link = el('a');
-      link.href = s.url;
-      link.target = '_blank';
-      link.rel = 'noopener';
-      link.textContent = `[${i + 1}] Brief ${s.id}`;
-      head.appendChild(link);
-      const badge = el('span', 'badge' + (s.sichtbar === 'intern' ? ' intern' : ''), s.sichtbar);
-      head.appendChild(badge);
-      card.appendChild(head);
-
-      card.appendChild(el('div', 'meta', s.long));
-      // Why this letter is in the result — the same "Treffer" line the
-      // model sees, so a researcher can tell a curated-tag match from a
-      // merely similar-sounding embedding neighbour.
-      if (s.reasons && s.reasons.length) {
-        card.appendChild(el('div', 'meta', 'Treffer: ' + s.reasons.join('; ')));
-      }
-
-      if (s.hasRegest) {
-        card.appendChild(el('div', 'snippet', s.regest));
-      } else {
-        card.appendChild(el('div', 'snippet', '(Nur Metadaten – automatisch generierte Zusammenfassung, kein editorisches Regest.)'));
-      }
-      // The transcription/commentary passage that matched the question —
-      // primary-source evidence the reader can check against the regest.
-      if (s.passage && s.passage.text) {
-        const det = document.createElement('details');
-        det.className = 'cmif';
-        det.appendChild(el('summary', null, s.passage.kind === 'volltext' ? 'Treffer-Passage aus der Transkription' : 'Treffer-Passage aus der Erläuterung'));
-        const pre = document.createElement('pre');
-        pre.textContent = s.passage.text;
-        det.appendChild(pre);
-        card.appendChild(det);
-      }
-
-      const det = document.createElement('details');
-      det.className = 'cmif';
-      const sum = el('summary', null, 'CMIF-Quellenbeleg anzeigen');
-      det.appendChild(sum);
-      const pre = document.createElement('pre');
-      pre.textContent = s.cmif || '(kein CMIF-Eintrag)';
-      det.appendChild(pre);
-      card.appendChild(det);
-
-      box.appendChild(card);
+  let pending = null, frame = 0;
+  view.thinking = setThinking;
+  view.stepStart = (s) => {
+    setThinking(null);
+    ensureSteps();
+    const li = stepRow(s, false);
+    view.rows[s.index] = li;
+    stepList.appendChild(li);
+    stepsMeta.textContent = toolCount(stepList.children.length);
+  };
+  view.stepEnd = (s) => {
+    ensureSteps();
+    const li = stepRow(s, true);
+    if (view.rows[s.index]) view.rows[s.index].replaceWith(li); else stepList.appendChild(li);
+    view.rows[s.index] = li;
+    stepsMeta.textContent = toolCount(stepList.children.length);
+  };
+  view.text = (md, ctx) => {
+    pending = { md, ctx };
+    if (stepsBox && stepsBox.open && !userToggled && md) stepsBox.open = false;
+    if (md) setThinking(null);
+    if (!frame) frame = requestAnimationFrame(() => {
+      frame = 0;
+      answer.classList.add('streaming');
+      answer.innerHTML = renderMarkdown(pending.md, pending.ctx);
     });
-    return box;
+  };
+  view.retryNotice = () => {
+    if (notice) return;
+    notice = el('div', 'notice');
+    notice.innerHTML = icon('info');
+    notice.appendChild(el('span', null, 'Die erste Fassung nannte Brief-Nummern, die kein Rechercheergebnis enthielt. Die Antwort wurde neu formuliert.'));
+    a.insertBefore(notice, answer);
+  };
+  view.tick = (ms) => { if (stepsMeta) stepsMeta.textContent = `${toolCount(stepList.children.length)} · ${fmtSecs(ms)}`; };
+  view.final = () => {
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    setThinking(null);
+    answer.classList.remove('streaming');
+    const seen = new Set([...turn.cited.map((s) => s.id), ...turn.seen.map((s) => s.id)]);
+    const meta = new Map([...turn.seen, ...turn.cited].map((s) => [s.id, s]));
+    const ctx = { seen, meta, cited: new Set(turn.cited.map((s) => s.id)), final: true };
+    answer.innerHTML = renderMarkdown(turn.text || '', ctx);
+    if (turn.retry) view.retryNotice();
+    if (turn.steps.length) {
+      ensureSteps();
+      stepList.replaceChildren(...turn.steps.map((s) => stepRow(s, true)));
+      stepsTitle.textContent = 'Rechercheschritte';
+      stepsMeta.textContent = `${toolCount(turn.steps.length)} · ${fmtSecs(turn.ms || 0)}`;
+      if (!userToggled) stepsBox.open = false;
+    } else if (stepsBox) { stepsBox.remove(); stepsBox = null; }
+    a.querySelectorAll('.cites, .actions, .err-box').forEach((n) => n.remove());
+    if (turn.status === 'error') a.appendChild(el('div', 'err-box', turn.error || 'Unbekannter Fehler.'));
+    if (turn.cited.length || turn.seen.length) a.appendChild(buildCites(turn));
+    a.appendChild(buildActions(turn, view));
+  };
+  a.addEventListener('mouseover', (e) => {
+    const ref = e.target.closest('a.ref[data-id]');
+    a.querySelectorAll('.cite-card.hl').forEach((c) => c.classList.remove('hl'));
+    if (ref) a.querySelector(`.cite-card[data-id="${ref.dataset.id}"]`)?.classList.add('hl');
+  });
+  a.addEventListener('mouseleave', () => a.querySelectorAll('.cite-card.hl').forEach((c) => c.classList.remove('hl')));
+  if (turn.status !== 'running') view.final();
+  return view;
 }
 
-// The sidebar shows the full evaluation question set, grouped by the
-// retrieval path that answers it, served by the API so it always matches
-// the current eval fixtures. First group open, the rest collapsed.
-(async () => {
-  const box = document.getElementById('suggestions');
-  try {
-    const res = await fetch('/api/questions');
-    const { groups } = await res.json();
-    groups.forEach((g, gi) => {
-      const det = document.createElement('details');
-      if (gi <= 1) det.open = true; // research questions + demo set open
-      const sum = el('summary', null, `${g.title} (${g.questions.length})`);
-      det.appendChild(sum);
+function buildCites(turn) {
+  const box = el('div', 'cites');
+  if (turn.cited.length) {
+    box.appendChild(el('div', 'cites-head', `Zitierte Briefe (${turn.cited.length})`));
+    const grid = el('div', 'cite-grid');
+    const card = (s) => {
+      const c = el('a', 'cite-card');
+      c.href = LETTER_URL + s.id;
+      c.target = '_blank';
+      c.rel = 'noopener';
+      c.dataset.id = s.id;
+      if (s.regest) c.title = s.regest;
+      const top = el('span', 'cc-top');
+      top.appendChild(el('span', 'cc-id', `Brief ${s.id}`));
+      top.insertAdjacentHTML('beforeend', icon('ext'));
+      c.appendChild(top);
+      if (s.who) c.appendChild(el('span', 'cc-who', s.who));
+      const meta = [s.date, s.place].filter(Boolean).join(' · ');
+      if (meta) c.appendChild(el('span', 'cc-meta', meta));
+      return c;
+    };
+    turn.cited.slice(0, CARDS_SHOWN).forEach((s) => grid.appendChild(card(s)));
+    box.appendChild(grid);
+    if (turn.cited.length > CARDS_SHOWN) {
+      const more = el('button', 'cites-more', `Alle ${turn.cited.length} zitierten Briefe anzeigen`);
+      more.type = 'button';
+      more.addEventListener('click', () => { turn.cited.slice(CARDS_SHOWN).forEach((s) => grid.appendChild(card(s))); more.remove(); });
+      box.appendChild(more);
+    }
+  }
+  if (turn.seen.length) {
+    const det = el('details', 'seen');
+    det.appendChild(el('summary', null, `Weitere gesichtete Briefe (${turn.seen.length}), in der Antwort nicht zitiert`));
+    const ul = el('ul');
+    for (const s of turn.seen) {
+      const li = el('li');
+      const a = el('a', null, s.id);
+      a.href = LETTER_URL + s.id;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      li.append(a, document.createTextNode([s.who, s.date].filter(Boolean).join(', ')));
+      li.title = [s.who, s.date, s.place].filter(Boolean).join(' · ');
+      ul.appendChild(li);
+    }
+    det.appendChild(ul);
+    box.appendChild(det);
+  }
+  return box;
+}
+
+function buildActions(turn, view) {
+  const row = el('div', 'actions');
+  if (turn.text) {
+    const copy = el('button', 'act');
+    copy.type = 'button';
+    copy.innerHTML = `${icon('copy')}<span>Kopieren</span>`;
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(turn.text);
+        copy.lastChild.textContent = 'Kopiert';
+      } catch {
+        copy.lastChild.textContent = 'Kopieren nicht möglich';
+      }
+      setTimeout(() => { copy.lastChild.textContent = 'Kopieren'; }, 1600);
+    });
+    row.appendChild(copy);
+  }
+  if (turn.status === 'stopped' || turn.status === 'error') {
+    if (turn.status === 'stopped') row.appendChild(el('span', 'status-tag', turn.interrupted ? 'Unterbrochen (Seite neu geladen)' : 'Abgebrochen'));
+    const retry = el('button', 'act');
+    retry.type = 'button';
+    retry.innerHTML = `${icon('retry')}<span>Erneut versuchen</span>`;
+    retry.addEventListener('click', () => retryTurn(view));
+    row.appendChild(retry);
+  }
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Conversations: rendering, switching, sidebar.
+let conv = null;      // the conversation on screen (null = new, not yet saved)
+let views = [];       // views of its turns
+let running = null;   // { controller, conv, turn, view }
+let examples = { featured: [], groups: [] };
+
+function newConversation() {
+  return { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), title: '', created: Date.now(), updated: Date.now(), turns: [] };
+}
+
+function showConversation(c, { scroll = 'last' } = {}) {
+  if (running && running.conv !== c) stopRun();
+  conv = c;
+  store.set(KEY_ACTIVE, c ? c.id : null);
+  thread.replaceChildren();
+  views = [];
+  $('convTitle').textContent = c && c.title ? c.title : 'Neues Gespräch';
+  document.title = (c && c.title ? c.title + ' – ' : '') + 'Recherche-Assistent – Theologenbriefwechsel';
+  if (!c || !c.turns.length) renderEmpty();
+  else c.turns.forEach((t, i) => { const v = buildTurn(t, i); views.push(v); thread.appendChild(v.root); });
+  sizeLastTurn();
+  renderOutline();
+  renderSidebar();
+  if (scroll === 'last' && views.length) scrollToTurn(views[views.length - 1], false);
+  else scroller.scrollTop = 0;
+  closeDrawer();
+}
+
+function renderEmpty() {
+  const box = el('div', 'empty');
+  box.appendChild(el('h2', null, 'Recherche im Briefarchiv'));
+  box.appendChild(el('p', 'lead', 'Fragen Sie nach Briefen, Personen, Orten und Themen der Theologenbriefwechsel im Südwesten des Reichs (1550–1620). Der Assistent durchsucht, filtert und zählt das öffentliche Archiv und belegt jede Aussage mit Brief-Nummern.'));
+  const kinds = ['Einzelner Brief', 'Briefwechsel', 'Zählung über das Archiv', 'Lektüre aller Regesten'];
+  if (examples.featured.length) {
+    const grid = el('div', 'featured');
+    examples.featured.forEach((q, i) => {
+      const b = el('button');
+      b.type = 'button';
+      if (kinds[i]) b.appendChild(el('span', 'kind', kinds[i]));
+      b.appendChild(document.createTextNode(q));
+      b.addEventListener('click', () => ask(q));
+      grid.appendChild(b);
+    });
+    box.appendChild(grid);
+  }
+  if (examples.groups.length) {
+    const more = el('details', 'more-q');
+    more.appendChild(el('summary', null, 'Weitere Beispielfragen'));
+    for (const g of examples.groups) {
+      const det = el('details', 'q-group');
+      det.appendChild(el('summary', null, `${g.title} (${g.questions.length})`));
+      const qs = el('div', 'qs');
       for (const q of g.questions) {
         const b = el('button', null, q);
         b.type = 'button';
-        b.addEventListener('click', () => {
-          input.value = q;
-          if (g.agent) agentMode.checked = true;
-          form.requestSubmit();
-        });
-        det.appendChild(b);
+        b.addEventListener('click', () => ask(q));
+        qs.appendChild(b);
       }
-      box.appendChild(det);
-    });
-  } catch (e) {
-    box.appendChild(el('p', 'status', 'Beispielfragen konnten nicht geladen werden.'));
+      det.appendChild(qs);
+      more.appendChild(det);
+    }
+    box.appendChild(more);
   }
-})();
+  thread.appendChild(box);
+}
 
-// Prior turns are sent with each question so the server can resolve
-// follow-ups ("davon", "der zweite Brief") before retrieval.
-const chatHistory = [];
+// The newest turn is at least one screen tall, so a new question can scroll
+// to the top of the view and its answer grows below it.
+function sizeLastTurn() {
+  views.forEach((v, i) => { v.root.style.minHeight = i === views.length - 1 ? `${Math.max(0, scroller.clientHeight - 32)}px` : ''; });
+}
+function scrollToTurn(v, smooth) {
+  scroller.scrollTo({ top: Math.max(0, v.root.offsetTop - 16), behavior: smooth ? 'smooth' : 'auto' });
+}
+window.addEventListener('resize', sizeLastTurn);
 
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const text = input.value.trim();
-  if (!text) return;
-  const historyPayload = chatHistory.slice(-6);
-  addUserMessage(text);
-  input.value = '';
-  sendBtn.disabled = true;
-
-  const statusMsg = el('div', 'msg bot');
-  const statusBubble = el('div', 'bubble status', 'Durchsuche Archiv…');
-  statusMsg.appendChild(statusBubble);
-  log.appendChild(statusMsg);
-  log.scrollTop = log.scrollHeight;
-
-  try {
-    if (agentMode.checked) {
-      statusBubble.textContent = 'Agent recherchiert – mehrere Suchschritte, ca. 10–90 s…';
-      const res = await fetch('/api/agent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, history: historyPayload }),
-      });
-      const data = await res.json();
-      log.removeChild(statusMsg);
-      if (!res.ok) {
-        addBotMessage('Fehler: ' + (data.error || res.statusText), []);
-      } else {
-        addBotMessage(data.answer, data.sources, data.agent);
-        chatHistory.push({ role: 'user', content: text }, { role: 'assistant', content: data.answer });
-        if (data.agent && data.agent.jobs) renderJobs(data.agent.jobs);
-      }
-      return;
-    }
-    // Two phases so the page never sits blank for 20 s: retrieval answers in
-    // about a second and tells the user what was found; generation follows.
-    // On follow-up questions the raw text is not what will be searched (the
-    // server rewrites it first), so the preview count would mislead — skip it.
-    if (historyPayload.length === 0) {
-      try {
-        const pre = await fetch('/api/retrieve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text }),
-        });
-        const found = await pre.json();
-        const n = found.sources ? found.sources.length : 0;
-        statusBubble.textContent = n
-          ? `${n} Brief${n === 1 ? '' : 'e'} gefunden – formuliere Antwort (ca. 10–30 s)…`
-          : 'Kein passender Brief gefunden – formuliere Antwort…';
-      } catch (_) {
-        statusBubble.textContent = 'Durchsuche Archiv und formuliere Antwort…';
-      }
-    } else {
-      statusBubble.textContent = 'Durchsuche Archiv und formuliere Antwort (ca. 10–30 s)…';
-    }
-
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text, history: historyPayload }),
+const outline = $('outline');
+const tip = el('div', 'tip');
+tip.hidden = true;
+document.body.appendChild(tip);
+function renderOutline() {
+  outline.replaceChildren();
+  if (views.length < 2) return;
+  views.forEach((v) => {
+    const b = el('button');
+    b.type = 'button';
+    b.setAttribute('aria-label', `Zur Frage: ${v.turn.q}`);
+    b.appendChild(el('span'));
+    b.addEventListener('click', () => scrollToTurn(v, true));
+    b.addEventListener('mouseenter', () => {
+      const r = b.getBoundingClientRect();
+      tip.textContent = v.turn.q;
+      tip.hidden = false;
+      tip.style.top = `${r.top + r.height / 2 - tip.offsetHeight / 2}px`;
+      tip.style.left = `${Math.max(8, r.left - tip.offsetWidth - 8)}px`;
     });
-    const data = await res.json();
-    log.removeChild(statusMsg);
-    if (!res.ok) {
-      addBotMessage('Fehler: ' + (data.error || res.statusText), []);
-    } else {
-      addBotMessage(data.answer, data.sources);
-      chatHistory.push({ role: 'user', content: text }, { role: 'assistant', content: data.answer });
-    }
-  } catch (err) {
-    log.removeChild(statusMsg);
-    addBotMessage('Fehler bei der Verbindung zum Server: ' + err.message, []);
-  } finally {
+    b.addEventListener('mouseleave', () => { tip.hidden = true; });
+    outline.appendChild(b);
+  });
+}
+
+function renderSidebar() {
+  const list = $('convList');
+  list.replaceChildren();
+  if (!index.length) { list.appendChild(el('div', 'conv-empty', 'Noch keine Gespräche.')); return; }
+  for (const entry of index) {
+    const row = el('div', 'conv' + (conv && conv.id === entry.id ? ' active' : ''));
+    const open = el('button', 'conv-open', entry.title || 'Ohne Titel');
+    open.type = 'button';
+    open.title = entry.title;
+    open.addEventListener('click', () => {
+      if (conv && conv.id === entry.id) { closeDrawer(); return; }
+      const c = getConv(entry.id);
+      if (c) showConversation(c); else forget(entry.id);
+    });
+    const del = el('button', 'conv-del');
+    del.type = 'button';
+    del.innerHTML = icon('trash');
+    del.setAttribute('aria-label', `Gespräch löschen: ${entry.title}`);
+    del.title = 'Löschen';
+    del.addEventListener('click', () => deleteConversation(entry.id));
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, entry.id); });
+    row.append(open, del);
+    list.appendChild(row);
+  }
+}
+function forget(id) {
+  index = index.filter((x) => x.id !== id);
+  store.set(KEY_INDEX, index);
+  renderSidebar();
+}
+
+// Right-click menu on a conversation (pref: list entries have a context menu
+// with at least "delete").
+let menu = null;
+function openMenu(x, y, id) {
+  closeMenu();
+  menu = el('div', 'menu');
+  menu.setAttribute('role', 'menu');
+  const del = el('button');
+  del.type = 'button';
+  del.setAttribute('role', 'menuitem');
+  del.innerHTML = `${icon('trash')}<span>Löschen</span>`;
+  del.addEventListener('click', () => { closeMenu(); deleteConversation(id); });
+  menu.appendChild(del);
+  document.body.appendChild(menu);
+  menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 8)}px`;
+  del.focus();
+}
+function closeMenu() { if (menu) { menu.remove(); menu = null; } }
+document.addEventListener('click', (e) => { if (menu && !menu.contains(e.target)) closeMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); closeDrawer(); } });
+window.addEventListener('blur', closeMenu);
+
+// Delete with undo: the conversation stays in memory for a few seconds.
+let toast = null;
+function deleteConversation(id) {
+  const c = getConv(id);
+  const pos = index.findIndex((x) => x.id === id);
+  const entry = index[pos];
+  if (running && running.conv && running.conv.id === id) stopRun();
+  index = index.filter((x) => x.id !== id);
+  memory.delete(id);
+  store.del(keyConv(id));
+  store.set(KEY_INDEX, index);
+  if (conv && conv.id === id) showConversation(null, { scroll: 'top' }); else renderSidebar();
+  showToast('Gespräch gelöscht.', 'Rückgängig', () => {
+    if (!c || !entry) return;
+    memory.set(id, c);
+    index.splice(Math.min(pos, index.length), 0, entry);
+    store.set(keyConv(id), c);
+    store.set(KEY_INDEX, index);
+    renderSidebar();
+  });
+}
+function showToast(text, actionLabel, action) {
+  if (toast) toast.remove();
+  toast = el('div', 'toast');
+  toast.setAttribute('role', 'status');
+  toast.appendChild(el('span', null, text));
+  const b = el('button', null, actionLabel);
+  b.type = 'button';
+  const t = toast;
+  b.addEventListener('click', () => { action(); t.remove(); });
+  toast.appendChild(b);
+  document.body.appendChild(toast);
+  setTimeout(() => t.remove(), 8000);
+}
+
+window.addEventListener('storage', (e) => {
+  if (e.key === KEY_INDEX) { loadIndex(); renderSidebar(); }
+});
+
+// Phone width: the sidebar is a drawer.
+function openDrawer() { app.classList.add('drawer'); $('menuBtn').setAttribute('aria-expanded', 'true'); }
+function closeDrawer() { app.classList.remove('drawer'); $('menuBtn').setAttribute('aria-expanded', 'false'); }
+$('menuBtn').addEventListener('click', () => (app.classList.contains('drawer') ? closeDrawer() : openDrawer()));
+$('scrim').addEventListener('click', closeDrawer);
+$('newChat').addEventListener('click', () => { showConversation(null, { scroll: 'top' }); input.focus(); });
+$('newChatTop').addEventListener('click', () => { showConversation(null, { scroll: 'top' }); input.focus(); });
+
+// ---------------------------------------------------------------------------
+// Composer: Enter sends, Shift+Enter breaks the line; the send button turns
+// into Stop while an answer is running.
+function autosize() {
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(200, input.scrollHeight)}px`;
+}
+function updateSend() {
+  if (running) {
     sendBtn.disabled = false;
-    input.focus();
+    sendBtn.classList.add('stop');
+    sendBtn.innerHTML = icon('stop');
+    sendBtn.setAttribute('aria-label', 'Antwort stoppen');
+    sendBtn.title = 'Antwort stoppen';
+  } else {
+    sendBtn.classList.remove('stop');
+    sendBtn.innerHTML = icon('send');
+    sendBtn.setAttribute('aria-label', 'Senden');
+    sendBtn.title = 'Senden (Enter)';
+    sendBtn.disabled = !input.value.trim();
+  }
+}
+input.addEventListener('input', () => { autosize(); updateSend(); });
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!running) $('form').requestSubmit();
   }
 });
+$('form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (running) { stopRun(); return; }
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  autosize();
+  ask(text);
+});
+
+function historyFor(c, upTo) {
+  const done = c.turns.slice(0, upTo).filter((t) => t.status === 'done' && t.text);
+  return done.slice(-HISTORY_TURNS).flatMap((t) => [
+    { role: 'user', content: t.q },
+    { role: 'assistant', content: t.text.slice(0, HISTORY_CHARS) },
+  ]);
+}
+
+function ask(question) {
+  if (running) return;
+  if (!conv) conv = newConversation();
+  if (!memory.has(conv.id)) memory.set(conv.id, conv);
+  if (!conv.title) conv.title = question.replace(/\s+/g, ' ').slice(0, 120);
+  const turn = { q: question, at: new Date().toISOString(), status: 'running', text: '', steps: [], cited: [], seen: [], retry: false, ms: 0 };
+  conv.turns.push(turn);
+  persist(conv);
+  if (thread.querySelector('.empty')) thread.replaceChildren();
+  const v = buildTurn(turn, conv.turns.length - 1);
+  views.push(v);
+  thread.appendChild(v.root);
+  $('convTitle').textContent = conv.title;
+  document.title = `${conv.title} – Recherche-Assistent – Theologenbriefwechsel`;
+  store.set(KEY_ACTIVE, conv.id);
+  sizeLastTurn();
+  renderOutline();
+  renderSidebar();
+  requestAnimationFrame(() => scrollToTurn(v, true));
+  if (coarse) input.blur();
+  runTurn(conv, turn, v);
+}
+
+function retryTurn(v) {
+  if (running || !conv) return;
+  const i = conv.turns.indexOf(v.turn);
+  if (i < 0) return;
+  conv.turns.splice(i, 1);
+  persist(conv);
+  showConversation(conv);
+  ask(v.turn.q);
+}
+
+function stopRun() {
+  if (running) running.controller.abort();
+}
+
+// Reads `data:` events from a server-sent event stream.
+async function readEvents(body, onEvent) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buf += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        const data = raw.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n');
+        if (data) onEvent(JSON.parse(data));
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
+async function runTurn(c, turn, view) {
+  const controller = new AbortController();
+  running = { controller, conv: c, turn, view };
+  updateSend();
+  const started = performance.now();
+  const timer = setInterval(() => view.tick(performance.now() - started), 1000);
+  const seen = new Set();
+  const ctx = { seen, meta: new Map(), cited: new Set(), final: false };
+  let text = '';
+  let finished = false;
+  view.thinking('Plane die Recherche …');
+  try {
+    const res = await fetch('api/agent/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)) }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+      throw new Error(msg);
+    }
+    await readEvents(res.body, (e) => {
+      if (e.type === 'model') view.thinking(e.call === 1 ? 'Plane die Recherche …' : turn.retry ? 'Formuliert die Antwort neu …' : 'Wertet die Ergebnisse aus …');
+      else if (e.type === 'wait') view.thinking(e.reason === 'rate_limit' ? `Der Sprachdienst ist ausgelastet, neuer Versuch in ${e.seconds} s …` : `Verbindung gestört, neuer Versuch in ${e.seconds} s …`);
+      else if (e.type === 'step' && e.phase === 'start') {
+        turn.steps[e.index] = { tool: e.tool, label: e.label, call: callText(e), pending: true };
+        view.stepStart(e);
+      }
+      else if (e.type === 'step' && e.phase === 'end') {
+        for (const id of e.ids || []) seen.add(id);
+        const s = { tool: e.tool, label: e.label, summary: e.summary, ms: e.ms, error: /^Fehler/.test(e.summary || ''), call: callText(e) };
+        turn.steps[e.index] = s;
+        view.stepEnd({ ...s, index: e.index });
+      } else if (e.type === 'delta') {
+        text += e.text;
+        view.text(text, ctx);
+      } else if (e.type === 'reset') {
+        text = e.text || '';
+        if (e.reason === 'citation') { turn.retry = true; view.retryNotice(); }
+        view.text(text, ctx);
+      } else if (e.type === 'done') {
+        finished = true;
+        Object.assign(turn, finalTurn(e, performance.now() - started));
+        if (e.agent && e.agent.jobs) renderJobs(e.agent.jobs);
+      } else if (e.type === 'error') {
+        finished = true;
+        throw new Error(e.error);
+      }
+    });
+    if (!finished) throw new Error('Die Verbindung zum Server wurde unterbrochen.');
+  } catch (err) {
+    turn.text = text;
+    turn.ms = performance.now() - started;
+    // A step that was still running when the answer stopped stays visible.
+    turn.steps = turn.steps.filter(Boolean).map(({ pending, ...s }) => (pending ? { ...s, summary: 'nicht abgeschlossen', error: true } : s));
+    turn.seen = [...seen].map((id) => ({ id }));
+    if (controller.signal.aborted) turn.status = 'stopped';
+    else {
+      turn.status = 'error';
+      // fetch and stream reads fail with a TypeError whose text names the network.
+      const offline = err instanceof TypeError && /fetch|network|load failed/i.test(err.message);
+      turn.error = offline ? 'Der Server ist nicht erreichbar. Bitte Verbindung prüfen und erneut versuchen.' : String(err.message || err);
+    }
+  } finally {
+    clearInterval(timer);
+    running = null;
+    updateSend();
+    if (memory.get(c.id) === c) persist(c); // not when it was deleted meanwhile
+    if (conv === c) view.final();
+    renderSidebar();
+    $('live').textContent = turn.status === 'done' ? 'Antwort fertig.' : turn.status === 'stopped' ? 'Antwort abgebrochen.' : 'Fehler bei der Antwort.';
+  }
+}
+
+function callText(e) {
+  const args = JSON.stringify(e.args || {});
+  return `${e.tool}(${args.length > 300 ? args.slice(0, 299) + '…' : args})`;
+}
+
+function finalTurn(e, ms) {
+  const agent = e.agent || {};
+  const sources = e.sources || [];
+  return {
+    status: 'done',
+    text: e.answer || '',
+    retry: Boolean(agent.citationRetry),
+    ms: agent.ms || ms,
+    steps: (agent.trace || []).map((t) => ({ tool: t.tool, label: t.label || t.tool, summary: t.summary, ms: t.ms, error: /^Fehler/.test(t.summary || ''), call: callText(t) })),
+    cited: sources.filter((s) => s.cited).map(compactSource),
+    seen: sources.filter((s) => !s.cited).map(compactSource).map(({ regest, ...rest }) => rest),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Background classify jobs (classify_letters over the whole archive keep
+// running after the answer). Progress is polled; the last known state stays
+// on screen if a poll fails.
+let jobsTimer = null;
+const dismissed = new Set(store.get(KEY_DISMISSED) || []);
+const loadedAt = Date.now();
+function renderJobs(jobs) {
+  const box = $('jobs');
+  const list = (jobs || []).filter((j) => !j.finished || (Date.parse(j.finished) > loadedAt - 3600e3 && !dismissed.has(j.key + j.finished)));
+  box.replaceChildren();
+  box.hidden = !list.length;
+  for (const j of list) {
+    const row = el('div', 'job');
+    const text = el('div', 'job-text');
+    const crit = `„${j.criterion.length > 70 ? j.criterion.slice(0, 69) + ' …' : j.criterion}“`;
+    if (!j.finished) {
+      const left = j.rate ? ` · noch etwa ${Math.max(1, Math.round((j.total - j.done) / j.rate / 60))} min` : '';
+      text.textContent = `Hintergrundauftrag liest Regesten: ${crit} · ${nf.format(j.done)} von ${nf.format(j.total)} Briefen${left}`;
+      const bar = el('span', 'bar');
+      const fill = el('span');
+      fill.style.width = `${Math.round((100 * j.done) / Math.max(1, j.total))}%`;
+      bar.appendChild(fill);
+      text.appendChild(bar);
+    } else {
+      text.textContent = j.error
+        ? `Hintergrundauftrag abgebrochen: ${crit} (${j.error})`
+        : `Hintergrundauftrag fertig: ${crit}. Stellen Sie die Frage erneut, um das vollständige Ergebnis zu erhalten.`;
+      const close = el('button', 'act');
+      close.type = 'button';
+      close.innerHTML = icon('close');
+      close.setAttribute('aria-label', 'Hinweis schließen');
+      close.addEventListener('click', () => { dismissed.add(j.key + j.finished); store.set(KEY_DISMISSED, [...dismissed].slice(-50)); renderJobs(jobs); });
+      row.append(text, close);
+      box.appendChild(row);
+      continue;
+    }
+    row.appendChild(text);
+    box.appendChild(row);
+  }
+  const active = (jobs || []).some((j) => !j.finished);
+  if (active && !jobsTimer) jobsTimer = setInterval(pollJobs, 10000);
+  if (!active && jobsTimer) { clearInterval(jobsTimer); jobsTimer = null; }
+}
+async function pollJobs() {
+  try {
+    const r = await fetch('api/agent/jobs');
+    if (r.ok) renderJobs((await r.json()).jobs);
+  } catch { /* keep the last state on screen, try again on the next tick */ }
+}
+
+// ---------------------------------------------------------------------------
+// Start: example questions, provider note, stored conversations.
+const PROVIDERS = { deepseek: 'DeepSeek', zhipu: 'Zhipu', netways: 'Netways Managed AI', 'netways-gptoss': 'Netways Managed AI' };
+async function init() {
+  loadIndex();
+  const active = store.get(KEY_ACTIVE);
+  const c = typeof active === 'string' ? getConv(active) : null;
+  showConversation(c);
+  updateSend();
+  if (!coarse) input.focus();
+  try {
+    const res = await fetch('api/questions');
+    if (res.ok) {
+      const data = await res.json();
+      examples = { featured: Array.isArray(data.featured) ? data.featured : [], groups: Array.isArray(data.groups) ? data.groups : [] };
+      if (!conv || !conv.turns.length) { thread.replaceChildren(); renderEmpty(); }
+    }
+  } catch { /* the empty screen works without examples */ }
+  try {
+    const res = await fetch('api/health');
+    if (res.ok) {
+      const h = await res.json();
+      const p = PROVIDERS[h.llmProvider] || h.llmProvider;
+      if (p) {
+        $('foot').querySelector('.foot-long').textContent = `Antworten erzeugt ein Sprachmodell (${p}) aus Regesten und Metadaten des öffentlichen Archivs; sie können Fehler enthalten. Jede Brief-Nummer führt zum Originaleintrag.`;
+        $('foot').title = `Sprachmodell: ${p}, ${h.chatModel}`;
+      }
+    }
+  } catch { /* keep the generic note */ }
+  pollJobs();
+}
+init();
 </script>
 </body>
 </html>

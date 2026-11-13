@@ -19,7 +19,8 @@
     "check:public": "node scripts/checkPublicData.js",
     "classify:topup": "node scripts/topUpClassify.js",
     "refresh:data": "bash scripts/refresh-data.sh",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:stream": "node test/agentStream.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
