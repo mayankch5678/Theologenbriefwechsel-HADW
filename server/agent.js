@@ -26,6 +26,10 @@ const MAX_STEPS = Number(process.env.AGENT_MAX_STEPS || 8);
 // streaming) only from this length on: shorter notes are "Ich prüfe das"
 // chatter, longer ones are a first section of the answer (see run()).
 const PARTIAL_MIN = 200;
+// DeepSeek writes its tool-call markup ("<｜｜DSML｜｜ calls> …") as plain text
+// when it wants another tool but may not call one (step limit, tool_choice
+// "none"; seen once, 2026-11-13). Text from there on is never answer text.
+const TOOL_MARKUP = /<｜/;
 const TOOL_RESULT_MAX_CHARS = 32000; // hard cap per tool message
 const REGEST_SNIPPET = 260;
 const VOLLTEXT_MAX = 8000;
@@ -638,11 +642,20 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       console.log(`${tag} model call ${calls}${toolChoice === "none" ? " (answer only)" : ""}`);
       const before = shown;
       let flushed = false;
+      let markup = false;
       const show = (text) => {
         shown += text;
         emit({ type: "delta", text });
       };
       const onText = (msg, text) => {
+        if (markup) return;
+        const cut = msg.content.search(TOOL_MARKUP);
+        if (cut >= 0) {
+          markup = true;
+          const keep = text.slice(0, Math.max(0, text.length - (msg.content.length - cut)));
+          if (flushed && keep) show(keep);
+          return;
+        }
         if (flushed) show(text);
         else if (!msg.tool_calls.length && msg.content.trim().length >= PARTIAL_MIN) {
           flushed = true;
@@ -651,6 +664,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       };
       const onRetry = () => {
         flushed = false;
+        markup = false;
         if (shown !== before) {
           shown = before;
           emit({ type: "reset", text: shown });
@@ -658,6 +672,11 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       };
       const { msg, usage: u } = await complete(messages, { toolChoice, signal, onText, onRetry });
       addUsage(u);
+      const cut = msg.content.search(TOOL_MARKUP);
+      if (cut >= 0) {
+        console.log(`${tag} model call ${calls}: tool-call markup in the text dropped`);
+        msg.content = msg.content.slice(0, cut).trimEnd();
+      }
       if (!flushed && !msg.tool_calls.length && msg.content) show((shown ? "\n\n" : "") + msg.content);
       return msg;
     }
@@ -667,9 +686,20 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       for (;;) {
         if (signal?.aborted) throw signal.reason;
         const exhausted = steps >= MAX_STEPS;
+        if (exhausted) {
+          // Without this the model still tries to call tools (see TOOL_MARKUP).
+          messages.push({
+            role: "user",
+            content: "Das Limit an Werkzeugschritten ist erreicht. Rufe keine Werkzeuge mehr auf und schreibe jetzt die Antwort auf Grundlage der bisherigen Ergebnisse; sage, was offen bleibt.",
+          });
+        }
         const msg = await modelCall(exhausted ? "none" : "auto");
         if (!msg.tool_calls.length || exhausted) {
-          answer = msg.content;
+          answer =
+            msg.content ||
+            (exhausted
+              ? `Die Recherche hat das Limit von ${MAX_STEPS} Werkzeugschritten erreicht, ohne eine Antwort zu formulieren. Bitte stellen Sie die Frage enger, etwa für ein Land oder einen Zeitraum.`
+              : "");
           break;
         }
         steps++;

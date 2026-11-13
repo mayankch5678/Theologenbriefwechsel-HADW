@@ -15,7 +15,8 @@
     "check:regests": "node scripts/checkRegests.js",
     "classify:places": "node scripts/classifyPlaces.js",
     "start": "node server/server.js",
-    "build:chunks": "node scripts/buildChunkIndex.js"
+    "build:chunks": "node scripts/buildChunkIndex.js",
+    "test:stream": "node test/agentStream.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
