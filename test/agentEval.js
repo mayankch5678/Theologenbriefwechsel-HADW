@@ -21,6 +21,7 @@
 //   npm run eval:agent -- --only=q4_frauen
 
 import { readFile, writeFile } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -167,15 +168,36 @@ const idsIn = (text) => {
   return [...ids];
 };
 
-async function ask(text) {
-  const res = await fetch(`${BASE_URL}/api/agent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message: text }),
+// node:http instead of fetch: fetch gives up when no response headers come
+// within 300 s, and an agent run that waits out Netways rate windows can take
+// longer (q1_ausland on Qwen, 2026-11-13). The run itself is bounded by
+// AGENT_MAX_STEPS; this waits up to 30 minutes.
+function ask(text) {
+  const body = JSON.stringify({ message: text });
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      `${BASE_URL}/api/agent`,
+      { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }, timeout: 30 * 60 * 1000 },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (raw += c));
+        res.on("end", () => {
+          let data;
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            return reject(new Error(`${res.statusCode}: ${raw.slice(0, 200)}`));
+          }
+          if (res.statusCode >= 400) return reject(new Error(data.error || String(res.statusCode)));
+          resolve(data);
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("no answer within 30 minutes")));
+    req.on("error", reject);
+    req.end(body);
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
 }
 
 async function main() {
