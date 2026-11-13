@@ -5,8 +5,8 @@
 //
 // Same request body as /api/agent ({message, history}). The response is
 // text/event-stream; every event is one `data: {json}` line with a `type`:
-// the run's own events (start, model, step, delta, reset — see run() in
-// agent.js), then exactly one of
+// the run's own events (start, model, step, delta, reset, wait — see run()
+// in agent.js), then exactly one of
 //   {type:"done", answer, sources, agent}   agent = the /api/agent "agent" object
 //   {type:"error", error}
 // Streamed text is provisional; the answer in "done" is the one that counts
@@ -68,7 +68,13 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
     } catch (err) {
       const cause = err?.cause?.cause?.code || err?.cause?.code || err?.status || err?.message;
       console.error("Agent stream failed:", cause);
-      send({ type: "error", error: `Der Agent konnte die Frage nicht bearbeiten (${cause}).` });
+      send({
+        type: "error",
+        error:
+          err?.status === 429
+            ? "Der Sprachdienst ist gerade ausgelastet (429). Bitte versuchen Sie es in einer Minute erneut."
+            : `Der Agent konnte die Frage nicht bearbeiten (${cause}).`,
+      });
     } finally {
       clearInterval(heartbeat);
       res.end();

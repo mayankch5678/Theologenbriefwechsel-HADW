@@ -6,8 +6,9 @@
 // Covers what the streaming UI relies on: a short note next to a tool call
 // is held back, a long first section is shown and kept, tool-call markup in
 // the text is dropped, the step limit ends with an answer, the citation guard
-// resets the streamed text before the corrected answer, and an abort stops
-// the loop during a model call and during a slow tool.
+// resets the streamed text before the corrected answer, an abort stops the
+// loop during a model call and during a slow tool, and a 429 is retried after
+// an announced wait.
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,6 +29,7 @@ function fakeClient(script) {
       completions: {
         async create(body, { signal } = {}) {
           const reply = script[n++] || ["(no more script)"];
+          if (reply instanceof Error) throw reply;
           return {
             async *[Symbol.asyncIterator]() {
               for (const d of reply) {
@@ -125,6 +127,17 @@ const long = "Erster Abschnitt der Antwort. ".repeat(10); // > 200 chars
   const p = agent.run("Frage", [], { signal: ac.signal, onEvent: (e) => { if (e.type === "step" && e.phase === "start") setTimeout(() => ac.abort(), 50); } });
   const out = await p;
   check(out.aborted && Date.now() - t0 < 1000 && client.calls() === 1, `7: abort during a 3 s tool returned after ${Date.now() - t0} ms, ${client.calls()} model call`);
+}
+{
+  // 8. a 429 is retried after a visible wait; the answer then streams
+  const limited = Object.assign(new Error("429 Configured rate limit reached"), { status: 429 });
+  const { agent, client } = await agentWith([limited, ["Antwort ohne Werkzeug."]]);
+  const ev = [];
+  const t0 = Date.now();
+  const out = await agent.run("Frage", [], { onEvent: (e) => ev.push(e) });
+  const wait = ev.find((e) => e.type === "wait");
+  check(wait && wait.reason === "rate_limit" && wait.seconds === 3 && Date.now() - t0 >= 3000, "8: 429 announced as a 3 s wait, then retried");
+  check(out.answer === "Antwort ohne Werkzeug." && client.calls() === 2, "8: answer after the retry");
 }
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exit(failures ? 1 : 0);

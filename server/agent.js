@@ -30,6 +30,11 @@ const PARTIAL_MIN = 200;
 // when it wants another tool but may not call one (step limit, tool_choice
 // "none"; seen once, 2026-11-13). Text from there on is never answer text.
 const TOOL_MARKUP = /<｜/;
+// A 429 is the provider's rate window (Netways: account-wide, clears within
+// seconds to a minute), so it gets longer waits than other transient errors,
+// which are retried once after 2 s. Seconds before each further attempt; the
+// OpenAI SDK has already retried twice within about a second by then.
+const RATE_LIMIT_WAITS = [3, 8, 15];
 const TOOL_RESULT_MAX_CHARS = 32000; // hard cap per tool message
 const REGEST_SNIPPET = 260;
 const VOLLTEXT_MAX = 8000;
@@ -538,8 +543,9 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
   // Every model call streams. Whether a call is the final answer or a tool
   // round is only known from its output, so streaming just the "final" call
   // is not possible; a tool round is simply accumulated here. onText sees
-  // each content delta with the message so far; onRetry fires before the one
-  // retry of a transient failure, so a caller can drop what it streamed.
+  // each content delta with the message so far; onRetry({seconds, limited})
+  // fires before a retry, so a caller can drop what it streamed and say why
+  // it waits.
   async function complete(messages, { toolChoice = "auto", signal, onText, onRetry } = {}) {
     const body = {
       ...extra,
@@ -580,10 +586,15 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
         return { msg, usage };
       } catch (err) {
         if (signal?.aborted) throw err;
-        const transient = !err?.status || err.status >= 500 || err.status === 429;
-        if (attempt >= 1 || !transient) throw err;
-        onRetry?.();
-        await new Promise((r) => setTimeout(r, 2000));
+        const limited = err?.status === 429;
+        const transient = limited || !err?.status || err.status >= 500;
+        const seconds = limited ? RATE_LIMIT_WAITS[attempt] : attempt < 1 ? 2 : undefined;
+        if (!transient || seconds === undefined) throw err;
+        onRetry?.({ seconds, limited });
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, seconds * 1000);
+          signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+        });
       }
     }
   }
@@ -595,6 +606,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
   //   {type:"step", phase:"end", ...}     after it (summary, ms, ids it returned)
   //   {type:"delta", text}                answer text as it is generated
   //   {type:"reset", text, reason?}       replace the text shown so far
+  //   {type:"wait", seconds, reason}      a model call is retried after a pause (rate_limit | error)
   // The streamed text is provisional: the returned answer is the one that
   // counts. opts.signal stops the loop: no model call starts after an abort,
   // a running one is cancelled, and a running tool is left to finish on its
@@ -662,13 +674,15 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
           show((shown ? "\n\n" : "") + msg.content);
         }
       };
-      const onRetry = () => {
+      const onRetry = ({ seconds, limited }) => {
         flushed = false;
         markup = false;
+        console.log(`${tag} model call ${calls}: ${limited ? "rate limited (429)" : "failed"}, retrying in ${seconds} s`);
         if (shown !== before) {
           shown = before;
           emit({ type: "reset", text: shown });
         }
+        emit({ type: "wait", seconds, reason: limited ? "rate_limit" : "error" });
       };
       const { msg, usage: u } = await complete(messages, { toolChoice, signal, onText, onRetry });
       addUsage(u);

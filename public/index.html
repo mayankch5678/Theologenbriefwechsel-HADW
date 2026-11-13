@@ -1204,6 +1204,7 @@ async function runTurn(c, turn, view) {
     }
     await readEvents(res.body, (e) => {
       if (e.type === 'model') view.thinking(e.call === 1 ? 'Plane die Recherche …' : turn.retry ? 'Formuliert die Antwort neu …' : 'Wertet die Ergebnisse aus …');
+      else if (e.type === 'wait') view.thinking(e.reason === 'rate_limit' ? `Der Sprachdienst ist ausgelastet, neuer Versuch in ${e.seconds} s …` : `Verbindung gestört, neuer Versuch in ${e.seconds} s …`);
       else if (e.type === 'step' && e.phase === 'start') {
         turn.steps[e.index] = { tool: e.tool, label: e.label, call: callText(e), pending: true };
         view.stepStart(e);
