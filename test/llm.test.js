@@ -1,4 +1,5 @@
-// node --test test/llm.test.js — chat requests wait out a 429 window.
+// node --test test/llm.test.js — chat requests wait out a 429 window;
+// streaming ones leave that to their caller.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -30,5 +31,13 @@ test("a chat request answered 429 is sent again after a wait, not failed", async
   assert.equal(out.choices[0].message.content, "ok");
   assert.equal(calls, 2);
   assert.ok(Date.now() - started >= 1900, "waited before sending again");
+
+  // a streaming request is not held back: its caller handles the 429
+  calls = 0;
+  await assert.rejects(
+    client.chat.completions.create({ model, stream: true, messages: [{ role: "user", content: "hi" }] }, { maxRetries: 0 }),
+    (err) => err.status === 429
+  );
+  assert.equal(calls, 1);
   server.close();
 });

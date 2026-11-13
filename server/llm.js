@@ -41,8 +41,11 @@ const PROVIDERS = {
 // SDK's two quick retries (~1.5 s) gave up, so the visitor saw "429". This
 // fetch waits instead: 2, 4, 8, 15, 15 … s until maxWaitMs, then hands the
 // 429 to the SDK. Bodies are JSON strings, so a request can be sent again.
+// Streaming requests pass straight through: their caller (the streaming
+// agent loop) waits out 429s itself and tells the visitor that it waits.
 function patientFetch(maxWaitMs) {
   return async (url, init = {}) => {
+    if (typeof init.body === "string" && /"stream"\s*:\s*true/.test(init.body)) return fetch(url, init);
     const started = Date.now();
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(url, init);
