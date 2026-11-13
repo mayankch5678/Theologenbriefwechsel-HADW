@@ -3,7 +3,8 @@
 //   AGENT_LOG=full       question, tool trace, answer, token usage (default
 //                        outside production; what the prototype always wrote)
 //   AGENT_LOG=questions  question, time, steps, tools used, number of cited
-//                        letters; no answer (default with NODE_ENV=production)
+//                        letters, run id, whether it was stopped; no answer
+//                        (default with NODE_ENV=production)
 //   AGENT_LOG=off        nothing
 //
 // No mode stores an IP address, user agent or any other client identifier.
@@ -29,11 +30,13 @@ export function logAgentRun(entry) {
       ? entry
       : {
           at: entry.at,
+          ...(entry.id ? { id: entry.id } : {}), // random run id, matches the server's console lines
           question: entry.question,
           steps: entry.steps,
           tools: [...new Set((entry.trace || []).map((t) => t.tool))],
           cited: (entry.cited || []).length,
           citationRetry: entry.citationRetry,
+          ...(entry.aborted ? { aborted: true } : {}), // the visitor pressed Stop
         };
   dirReady ||= mkdir(LOG_DIR, { recursive: true });
   dirReady

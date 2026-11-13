@@ -10,6 +10,8 @@ import path from "node:path";
 
 const entry = {
   at: "2026-11-13T12:00:00.000Z",
+  id: "512a411a",
+  aborted: true,
   question: "Welche Briefe schrieb Olevian an Bullinger?",
   steps: 2,
   usage: { prompt_tokens: 100, completion_tokens: 20 },
@@ -36,6 +38,6 @@ test("full keeps everything, questions keeps no answer, off writes nothing", asy
   assert.equal(full.answer, entry.answer);
   assert.equal(full.trace.length, 2);
   const [q] = await logWith("questions");
-  assert.deepEqual(q, { at: entry.at, question: entry.question, steps: 2, tools: ["filter_letters", "read_letter"], cited: 2, citationRetry: false });
+  assert.deepEqual(q, { at: entry.at, id: "512a411a", question: entry.question, steps: 2, tools: ["filter_letters", "read_letter"], cited: 2, citationRetry: false, aborted: true });
   assert.deepEqual(await logWith("off"), []);
 });
