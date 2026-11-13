@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { createAgent } from "./agent.js";
+import { streamAgent } from "./agentStream.js";
 import { createLlm } from "./llm.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1315,6 +1316,11 @@ app.post("/api/agent", async (req, res) => {
     res.status(503).json({ error: `Der Agent konnte die Frage nicht bearbeiten (${cause}).`, sources: [] });
   }
 });
+
+// The same run as server-sent events: tool steps live, answer token by
+// token, aborted when the client disconnects (server/agentStream.js). The UI
+// sends every question here; /api/agent stays for the eval harness.
+app.post("/api/agent/stream", streamAgent({ getAgent: () => agent, sanitizeHistory }));
 
 // Background classification jobs (classify_letters over a large scope).
 app.get("/api/agent/jobs", (req, res) => {
