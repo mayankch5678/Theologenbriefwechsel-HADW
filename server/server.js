@@ -8,13 +8,13 @@
 // citations (thbw.hadw-bw.de URL + regest/CMIF excerpt) so a researcher can
 // trace back to and cross-check the original archive record.
 
-import { DATA_DIR, PUBLIC_ONLY, PRODUCTION } from "./config.js";
+import { DATA_DIR, PUBLIC_ONLY, PRODUCTION, ROOT } from "./config.js";
 import express from "express";
 import cors from "cors";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
 import { CLASSIFY_PUBLIC_MAX } from "./classify.js";
 import { createLlm } from "./llm.js";
@@ -1344,6 +1344,9 @@ app.get("/api/agent/jobs", (req, res) => {
   res.json({ jobs: agent ? agent.jobs() : [] });
 });
 
+// For monitoring: answers only once the indexes are loaded (the server
+// listens after loading), costs no model call. `data.release` is the name of
+// the data dir in use (the release a `current` symlink points to).
 app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
@@ -1368,6 +1371,8 @@ app.get("/api/health", (req, res) => {
     classifyPublicMax: Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "off",
     agentLog: AGENT_LOG,
     limits: guard.stats(),
+    version: APP_VERSION,
+    uptimeS: Math.round(process.uptime()),
   });
 });
 
@@ -1379,6 +1384,7 @@ if (!existsSync(path.join(DATA_DIR, "corpus.jsonl"))) {
   process.exit(1);
 }
 const DATA_RELEASE = path.basename(realpathSync(DATA_DIR));
+const APP_VERSION = process.env.APP_VERSION || JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 
 await loadDataInfo();
 await loadIndex();

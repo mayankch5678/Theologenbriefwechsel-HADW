@@ -1,0 +1,48 @@
+# Production setup on the ThBw host (docker compose up -d --build).
+#
+#   THBW_DATA_ROOT  host dir with releases/ and the `current` symlink,
+#                   written by scripts/refresh-data.sh (default ./deploy-data)
+#   THBW_LOG_DIR    host dir for agent-log.jsonl (default ./deploy-logs)
+#   THBW_PORT       host port, bound to 127.0.0.1 only; nginx proxies /chat/
+#                   to it (deploy/nginx-chat.conf). Default 5055.
+#
+# Both host dirs must be writable by uid 1000 (the image's `node` user):
+# classify_letters adds small caches to the release at runtime.
+#
+# Data refresh after a mongorestore (MONGO_URI in .env.production):
+#   docker compose run --rm refresh        build, check, test, switch `current`
+#   docker compose restart app             load the new release
+# Rollback: docker compose run --rm refresh --activate <release>, then restart.
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+    image: thbw-chat:latest
+    restart: unless-stopped
+    env_file: .env.production
+    environment:
+      DATA_DIR: /data/current
+      LOG_DIR: /logs
+      PORT: "5055"
+    volumes:
+      - ${THBW_DATA_ROOT:-./deploy-data}:/data
+      - ${THBW_LOG_DIR:-./deploy-logs}:/logs
+    ports:
+      - "127.0.0.1:${THBW_PORT:-5055}:5055"
+
+  refresh:
+    image: thbw-chat:latest
+    profiles: ["tools"]
+    env_file: .env.production
+    environment:
+      DATA_ROOT: /data
+      HEALTH_URL: http://app:5055/api/health
+    volumes:
+      - ${THBW_DATA_ROOT:-./deploy-data}:/data
+    # MongoDB on the host: MONGO_URI=mongodb://host.docker.internal:27017
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    entrypoint: ["bash", "scripts/refresh-data.sh"]
