@@ -553,8 +553,14 @@ function getConv(id) {
   if (memory.has(id)) return memory.get(id);
   const c = store.get(keyConv(id));
   if (!validConv(c)) return null;
-  // A turn that was still running when the page closed lost its stream.
-  for (const t of c.turns) if (t.status === 'running') { t.status = 'stopped'; t.interrupted = true; }
+  for (const t of c.turns) {
+    for (const k of ['steps', 'cited', 'seen']) if (!Array.isArray(t[k])) t[k] = [];
+    if (typeof t.text !== 'string') t.text = '';
+    if (!['done', 'stopped', 'error', 'running'].includes(t.status)) t.status = 'done';
+    // A turn that was still running when the page closed lost its stream.
+    if (t.status === 'running') { t.status = 'stopped'; t.interrupted = true; }
+  }
+  if (typeof c.title !== 'string') c.title = c.turns[0] ? c.turns[0].q.slice(0, 120) : '';
   memory.set(id, c);
   return c;
 }
