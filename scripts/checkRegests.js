@@ -16,12 +16,8 @@ import { createLlm, createBatchPool } from "../server/llm.js";
 import { readFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { DATA_DIR } from "../server/config.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, "..", "data");
-const ENV_FILE = path.join(__dirname, "..", ".env");
-if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
 const OUT = path.join(DATA_DIR, "regest-check.jsonl");
 const llm = createLlm({ role: "batch" });

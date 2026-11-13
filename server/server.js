@@ -8,31 +8,23 @@
 // citations (thbw.hadw-bw.de URL + regest/CMIF excerpt) so a researcher can
 // trace back to and cross-check the original archive record.
 
+import { DATA_DIR, PUBLIC_ONLY, PRODUCTION } from "./config.js";
 import express from "express";
 import cors from "cors";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
 import { createLlm } from "./llm.js";
+import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, "..", "data");
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
-const ENV_FILE = path.join(__dirname, "..", ".env");
 
-if (existsSync(ENV_FILE)) {
-  process.loadEnvFile(ENV_FILE);
-}
-
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
 // EMBED_PROVIDER=netways embeds queries with Netways' hosted BAAI/bge-m3,
-// the same model the index was built with (cosine 0.9999 against stored
-// vectors, measured 2026-09-28), so no local Ollama and no index rebuild.
-const EMBED_PROVIDER = process.env.EMBED_PROVIDER || "ollama";
-const EMBED_MODEL = process.env.EMBED_MODEL || (EMBED_PROVIDER === "netways" ? "BAAI/bge-m3" : "bge-m3");
-const NETWAYS_EMBED_URL = process.env.NETWAYS_EMBED_URL || "https://api.ai.nws.netways.de/v1/embeddings";
+// the same model the index was built with (server/embed.js), so no local
+// Ollama and no index rebuild.
 const llm = createLlm();
 const CHAT_MODEL = llm.model;
 const TOP_K = Number(process.env.TOP_K || 30); // embedding-only fallback path
@@ -118,6 +110,17 @@ let chunkVectors = null;
 let chunkNorms = null;
 let chunkDim = 0;
 let rerankEnabled = false;
+// What the data dir says about itself (corpus.meta.json from build:corpus,
+// public-check.json from scripts/checkPublicData.js), for the guard and health.
+let dataInfo = {};
+
+async function loadDataInfo() {
+  const read = async (name) => {
+    const file = path.join(DATA_DIR, name);
+    return existsSync(file) ? JSON.parse(await readFile(file, "utf8")) : null;
+  };
+  dataInfo = { corpus: await read("corpus.meta.json"), check: await read("public-check.json") };
+}
 
 // Case- and punctuation-insensitive form used on both sides of the match.
 function normalize(s) {
@@ -225,6 +228,18 @@ function indexRegestWords(i, text) {
 async function loadIndex() {
   const raw = await readFile(path.join(DATA_DIR, "corpus.jsonl"), "utf8");
   records = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  // The public service must not even hold intern letters (PUBLIC_ONLY=1
+  // build, checked by scripts/checkPublicData.js); refuse a data dir that does.
+  if (PUBLIC_ONLY) {
+    const notOffen = records.filter((r) => r.sichtbar !== "offen").length;
+    if (!dataInfo.corpus?.publicOnly || notOffen) {
+      throw new Error(
+        `PUBLIC_ONLY=1 but ${DATA_DIR} is not a public-only build ` +
+          `(corpus.meta.json publicOnly=${dataInfo.corpus?.publicOnly}, ${notOffen} records not offen). ` +
+          `Build it with PUBLIC_ONLY=1 (scripts/refresh-data.sh).`
+      );
+    }
+  }
 
   publicIndices = [];
   subjectIndex = new Map();
@@ -323,25 +338,9 @@ async function probeRerank() {
   console.log(rerankEnabled ? `Rerank sidecar reachable at ${RERANK_URL}.` : "Rerank sidecar not running — skipping rerank.");
 }
 
+// Waits up to 20 s for a Netways 429 window to clear (server/embed.js).
 async function embedQuery(text) {
-  if (EMBED_PROVIDER === "netways") {
-    const res = await fetch(NETWAYS_EMBED_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.NETWAYS_API_KEY}` },
-      body: JSON.stringify({ model: EMBED_MODEL, input: text }),
-    });
-    if (!res.ok) throw new Error(`Netways embed failed: ${res.status} ${await res.text()}`);
-    const data = await res.json();
-    return data.data[0].embedding;
-  }
-  const res = await fetch(`${OLLAMA_URL}/api/embed`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: EMBED_MODEL, input: text }),
-  });
-  if (!res.ok) throw new Error(`Ollama embed failed: ${res.status} ${await res.text()}`);
-  const data = await res.json();
-  return data.embeddings[0];
+  return (await embedTexts([text], { maxWaitMs: 20000, timeoutMs: 30000 }))[0];
 }
 
 // Scores exactly the candidate records handed in and returns them ranked by
@@ -1332,10 +1331,27 @@ app.get("/api/health", (req, res) => {
     rerank: rerankEnabled,
     chatModel: CHAT_MODEL,
     llmProvider: llm.provider,
+    embedProvider: EMBED_PROVIDER,
     embedModel: EMBED_MODEL,
+    publicOnly: PUBLIC_ONLY,
+    data: {
+      release: DATA_RELEASE,
+      builtAt: dataInfo.corpus?.builtAt || null,
+      publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
+    },
   });
 });
 
+if (!existsSync(path.join(DATA_DIR, "corpus.jsonl"))) {
+  console.error(
+    `No corpus.jsonl in ${DATA_DIR}. Build one with npm run build:corpus (development) ` +
+      `or scripts/refresh-data.sh (deployment, see Docs/DEPLOYMENT.md).`
+  );
+  process.exit(1);
+}
+const DATA_RELEASE = path.basename(realpathSync(DATA_DIR));
+
+await loadDataInfo();
 await loadIndex();
 await loadChunkIndex();
 await probeRerank();
@@ -1352,6 +1368,8 @@ agent = await createAgent({
   normalize,
 });
 console.log(`Agent tools ready: ${Object.keys(agent.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
+console.log(`Data: ${DATA_DIR}${PUBLIC_ONLY ? " (public-only build, checked at startup)" : ""}.`);
+if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
 app.listen(PORT, () => {
   console.log(`ThBw RAG chatbot running at http://localhost:${PORT}`);
 });

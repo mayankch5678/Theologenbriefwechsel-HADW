@@ -7,13 +7,19 @@
 //
 // Every ThBw field is wrapped as { m: <edit metadata>, v: <actual value> }.
 // unwrap() strips that envelope down to the plain value.
+//
+// Output goes to DATA_DIR (default data/). With PUBLIC_ONLY=1 only letters
+// with sichtbar "offen" are read from MongoDB at all, and references to
+// letters that are not public are replaced in regests and commentary (see
+// publicData.js), so the data dir holds no text, id or metadata of an intern
+// letter. corpus.meta.json records which kind of build it is.
 
 import { MongoClient } from "mongodb";
-import { writeFile, mkdir } from "node:fs/promises";
+import { writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { DATA_DIR, PUBLIC_ONLY } from "../server/config.js";
+import { redactRefs } from "./publicData.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017";
 const DB_NAME = "letters";
 const BASE_URL = "https://thbw.hadw-bw.de/brief/";
@@ -137,9 +143,28 @@ async function main() {
     };
   };
 
-  const cursor = db.collection("briefs").find({});
-  const total = await db.collection("briefs").countDocuments();
-  console.log(`Processing ${total} letters...`);
+  // Public build: intern letters are never read, only the ids of all
+  // non-public letters, so references to them can be replaced.
+  const filter = PUBLIC_ONLY ? { "sichtbar.v": "offen" } : {};
+  const hiddenIds = new Set();
+  if (PUBLIC_ONLY) {
+    for await (const d of db.collection("briefs").find({ "sichtbar.v": { $ne: "offen" } }, { projection: { "short.v": 1 } })) {
+      if (d.short?.v) hiddenIds.add(String(d.short.v));
+    }
+  }
+  const isHidden = (id) => hiddenIds.has(id);
+  let redactedRefs = 0;
+  let lettersRedacted = 0;
+  const redact = (text) => {
+    if (!PUBLIC_ONLY || !text) return text;
+    const r = redactRefs(text, isHidden);
+    redactedRefs += r.redacted;
+    return r.text;
+  };
+
+  const cursor = db.collection("briefs").find(filter);
+  const total = await db.collection("briefs").countDocuments(filter);
+  console.log(`Processing ${total} letters${PUBLIC_ONLY ? ` (PUBLIC_ONLY: offen only; ${hiddenIds.size} non-public ids are redacted where cited)` : ""}...`);
 
   const records = [];
   // Full primary-source text goes to a sidecar file consumed by
@@ -158,8 +183,10 @@ async function main() {
     if (!shortId) continue;
 
     const sichtbar = unwrap(doc.sichtbar) || "unbekannt";
+    if (PUBLIC_ONLY && sichtbar !== "offen") continue; // the query already excludes them
+    const before = redactedRefs;
     const long = unwrap(doc.long) || "";
-    const rawRegest = (unwrap(doc.regest?.text) || "").trim() || null;
+    const rawRegest = redact((unwrap(doc.regest?.text) || "").trim()) || null;
     const dateIso = doc.datierung?.iso?.v ? new Date(doc.datierung.iso.v).toISOString().slice(0, 10) : null;
     const dateDisplay = unwrap(doc.datierung?.schoen) || null;
 
@@ -200,8 +227,9 @@ async function main() {
     // Some records carry non-string values in these fields — guard the type.
     const asString = (x) => (typeof x === "string" ? x.trim() : "");
     const incipit = asString(unwrap(doc.incipit)) || null;
-    const erlaeuterung = asString(unwrap(doc.erlaeuterung)) || null;
-    const volltextFull = asString(unwrap(doc.transkription?.volltext));
+    const erlaeuterung = redact(asString(unwrap(doc.erlaeuterung))) || null;
+    const volltextFull = redact(asString(unwrap(doc.transkription?.volltext)));
+    if (redactedRefs > before) lettersRedacted++;
     const volltext = volltextFull ? volltextFull.slice(0, 1500) : null;
     if (volltextFull || erlaeuterung) {
       fulltext.push({ id: shortId, sichtbar, volltext: volltextFull || null, erlaeuterung });
@@ -269,19 +297,41 @@ async function main() {
 
   await client.close();
 
-  const outDir = path.join(__dirname, "..", "data");
-  await mkdir(outDir, { recursive: true });
-  const outFile = path.join(outDir, "corpus.jsonl");
-  await writeFile(outFile, records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
-  const fulltextFile = path.join(outDir, "fulltext.jsonl");
-  await writeFile(fulltextFile, fulltext.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+  await mkdir(DATA_DIR, { recursive: true });
+  const write = async (name, text) => {
+    const file = path.join(DATA_DIR, name);
+    await writeFile(`${file}.tmp`, text, "utf8");
+    await rename(`${file}.tmp`, file);
+    return file;
+  };
+  const outFile = await write("corpus.jsonl", records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const fulltextFile = await write("fulltext.jsonl", fulltext.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const offen = records.filter((r) => r.sichtbar === "offen").length;
+  await write(
+    "corpus.meta.json",
+    JSON.stringify(
+      {
+        publicOnly: PUBLIC_ONLY,
+        builtAt: new Date().toISOString(),
+        database: DB_NAME,
+        letters: records.length,
+        offen,
+        withRegest,
+        synthesized,
+        withFulltext: fulltext.length,
+        ...(PUBLIC_ONLY ? { redactedRefs, lettersRedacted } : {}),
+      },
+      null,
+      1
+    ) + "\n"
+  );
 
   console.log(`\nWrote ${records.length} letters to ${outFile}`);
   console.log(`Wrote ${fulltext.length} letters with transcription/commentary to ${fulltextFile}`);
   console.log(`  with regest (scholarly summary): ${withRegest}`);
   console.log(`  with synthetic metadata abstract: ${synthesized}`);
-  const offen = records.filter((r) => r.sichtbar === "offen").length;
   console.log(`  offen (public): ${offen}, intern: ${records.length - offen}`);
+  if (PUBLIC_ONLY) console.log(`  references to non-public letters replaced: ${redactedRefs} in ${lettersRedacted} letters`);
 }
 
 main().catch((err) => {
