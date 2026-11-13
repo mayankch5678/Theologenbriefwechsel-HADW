@@ -212,6 +212,10 @@ async function main() {
     if (invented.length) hard.push(`${q.id}: ids not from any tool result: ${invented.join(", ")}`);
 
     // soft checks
+    // A loop that ran out of steps can end on tool-call syntax as text (seen
+    // with DeepSeek on 2026-11-13: "<｜｜DSML｜｜ calls>"); that is no answer.
+    if (!data.answer.trim()) fails.push("empty answer");
+    if (/DSML|<tool_call>|<\|tool|"tool_calls"/.test(data.answer)) fails.push("tool-call markup instead of an answer");
     if (q.expectTools && !q.expectTools.some((t) => tools.includes(t))) fails.push(`expected one of ${q.expectTools.join("/")}, used ${tools.join(",") || "none"}`);
     if (q.maxSteps && a.steps > q.maxSteps) fails.push(`${a.steps} steps > ${q.maxSteps}`);
     for (const s of q.mustMention || []) if (!data.answer.includes(s)) fails.push(`missing "${s}"`);
