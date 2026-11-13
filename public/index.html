@@ -620,7 +620,8 @@ function inline(s, ctx) {
   s = s.replace(/\bBrief\s+(?:Nr\.?\s*)?(\d{3,6})(?!\d)/gi, (m, id) => hold(refHtml(m, id, ctx)));
   // A bare five-digit number counts as a citation only where the server
   // counted it as one (a cited id some tool returned, e.g. in a table).
-  if (ctx.final) s = s.replace(/(?<![\d.,/])\b(\d{5})\b(?![.,]\d)/g, (m, id) => (ctx.cited.has(id) ? hold(refHtml(m, id, ctx)) : m));
+  // (no lookbehind: Safari before 16.4 cannot parse it, and the whole script would fail)
+  if (ctx.final) s = s.replace(/(^|[^\d.,/])\b(\d{5})\b(?![.,]\d)/g, (m, pre, id) => (ctx.cited.has(id) ? pre + hold(refHtml(id, id, ctx)) : m));
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*\w])\*(?!\s)([^*]+?)\*(?!\*)/g, '$1<em>$2</em>');
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
@@ -653,11 +654,14 @@ function renderMarkdown(md, ctx) {
       continue;
     }
     if (/^\s*```/.test(line)) { closeAll(); code = []; continue; }
-    if (/^\s*\|.*\|\s*$/.test(line)) {
+    // A row is |a|b|; inside an open table a row still arriving (no closing
+    // pipe yet while streaming) counts too, so it does not flash up as text.
+    if (/^\s*\|.*\|\s*$/.test(line) || (table && /^\s*\|/.test(line))) {
       closeList(); closeQuote();
-      if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue; // |---|---|
-      const cells = line.trim().slice(1, -1).split('|').map((c) => c.trim());
-      (table ||= []).push(cells);
+      if (/^\s*\|[\s:|-]+\|?\s*$/.test(line)) continue; // |---|---|
+      let row = line.trim().slice(1);
+      if (row.endsWith('|')) row = row.slice(0, -1);
+      (table ||= []).push(row.split('|').map((c) => c.trim()));
       continue;
     }
     closeTable();
