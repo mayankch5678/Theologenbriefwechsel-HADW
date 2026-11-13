@@ -228,7 +228,7 @@ STRIKTE REGELN FÜR DIE ANTWORT
 7. Stelle keine Rückfragen und biete keine weiteren Schritte an ("Soll ich …?"). Wenn eine Prüfung sinnvoll ist, führe sie selbst mit den Werkzeugen aus, bevor du antwortest.
 8. Schreibe die Antwort erst, wenn alle Werkzeugaufrufe abgeschlossen sind — kein Antworttext in derselben Nachricht wie ein Werkzeugaufruf. Die Antwort ist eine einzige, vollständige Nachricht.`;
 
-export async function createAgent({ records, publicIndices, dataDir, hybridSearch, embed = null, client, model, extra = {}, extractCitedIds, normalize }) {
+export async function createAgent({ records, publicIndices, dataDir, hybridSearch, embed = null, client, model, extra = {}, extractCitedIds, normalize, log = () => {} }) {
   // ---- static lookups over public letters ----------------------------------
   const byId = new Map();
   for (const i of publicIndices) byId.set(String(records[i].id), i);
@@ -671,12 +671,9 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       };
     });
 
-    // Append-only log of every agent run (data/ is gitignored): after the
-    // 2026-09-04 demo nobody could reconstruct what had been asked.
-    appendFile(
-      path.join(dataDir, "agent-log.jsonl"),
-      JSON.stringify({ at: new Date().toISOString(), question, steps, usage, citationRetry, cited, trace, answer }) + "\n"
-    ).catch(() => {});
+    // Every agent run is logged (server/agentLog.js: AGENT_LOG, LOG_DIR):
+    // after the 2026-09-04 demo nobody could reconstruct what had been asked.
+    log({ at: new Date().toISOString(), question, steps, usage, citationRetry, cited, trace, answer });
 
     return { answer, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources };
   }

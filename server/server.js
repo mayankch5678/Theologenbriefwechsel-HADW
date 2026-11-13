@@ -21,6 +21,7 @@ import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
 import { createAbuseGuard } from "./abuse.js";
+import { AGENT_LOG, AGENT_LOG_FILE, logAgentRun } from "./agentLog.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
@@ -1365,6 +1366,7 @@ app.get("/api/health", (req, res) => {
       publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
     },
     classifyPublicMax: Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "off",
+    agentLog: AGENT_LOG,
     limits: guard.stats(),
   });
 });
@@ -1393,6 +1395,7 @@ agent = await createAgent({
   extra: llm.extra,
   extractCitedIds,
   normalize,
+  log: logAgentRun,
 });
 console.log(`Agent tools ready: ${Object.keys(agent.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
 console.log(`Data: ${DATA_DIR}${PUBLIC_ONLY ? " (public-only build, checked at startup)" : ""}.`);
@@ -1402,6 +1405,7 @@ console.log(
     `agent runs ${limits.agentRuns.max ?? "unlimited"} at once, messages up to ${limits.maxMessageChars} chars.`
 );
 console.log(`classify_letters: ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? `at most ${CLASSIFY_PUBLIC_MAX} uncached regests per call` : "no cap"}.`);
+console.log(`Agent log: ${AGENT_LOG}${AGENT_LOG === "off" ? "" : ` -> ${AGENT_LOG_FILE}`}.`);
 if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
 // Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
 // for development only (decided 2026-11).
