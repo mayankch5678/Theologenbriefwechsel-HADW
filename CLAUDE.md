@@ -13,7 +13,10 @@ by the agent, and the chatbot was presented at the 2026-10-01 conference with th
 recording in `Demo/`. The chat UI streams agent runs under `/chat/`. Deployment as a
 public service at https://thbw.hadw-bw.de/chat is prepared (public-only data build,
 Netways for everything, abuse limits, Docker, nginx, refresh script;
-`Docs/DEPLOYMENT.md`); see Open items for what is left.
+`Docs/DEPLOYMENT.md`); see Open items for what is left. Branch `admin-device-lists`
+(2026-11-21) adds what Daniel decided: editor mode for THBW logins, the question limit
+per device instead of per IP address, and complete lists with the literal term for
+"Welche Briefe erwähnen X?".
 
 ## Running and checking a change
 
@@ -28,7 +31,7 @@ Expected health on the current data: `letters` 36721, `retrievable` 22812, `chun
 (on a public-only build: `letters` 22812, `publicOnly` true, `data.publicCheck.ok` true).
 
 ```bash
-npm test                          # unit tests: abuse limits, classify cap, log modes, masking, vector reuse
+npm test                          # unit tests: device limits, editor mode, classify cap, literal search and lists, log modes, masking, vector reuse
 PUBLIC_ONLY=1 DATA_DIR=/tmp/pub npm run build:corpus   # public-only build (then build:index / build:chunks
                                                        # with EMBED_REUSE_FROM=data, carryOver.js, check:public)
 DATA_ROOT=/tmp/thbw REUSE_FROM=data scripts/refresh-data.sh --no-activate   # the same, all steps checked
@@ -36,7 +39,10 @@ DATA_ROOT=/tmp/thbw REUSE_FROM=data scripts/refresh-data.sh --no-activate   # th
 
 Rate limits and the classify cap are off unless `NODE_ENV=production` (or the variables)
 turn them on, so the evals run unthrottled locally. A server started with
-`NODE_ENV=production` limits `/api/*` POSTs to 20 per client per 10 min.
+`NODE_ENV=production` limits `/api/*` POSTs to 20 per device (cookie `thbw_device`) per 10 min;
+scripts without cookies get 403 `device_required`, so evals against such a server need
+`RATE_LIMIT_QUESTIONS=0` (the refresh script sets it). Editor mode needs `THBW_API_URL`
+(a local ThBw API in development, `Docs/DEPLOYMENT.md`, Editor mode).
 
 - Retrieval change: `npm run eval` (seconds, no chat-model calls). Hard assertions must
   pass. `test/baseline.json` was recorded with the rerank sidecar running; without it
@@ -65,13 +71,15 @@ turn them on, so the evals run unthrottled locally. A server started with
 |---|---|
 | Retrieval paths, thresholds, chat prompt, guards, HTTP routes | `server/server.js` (tunables at the top, all env-overridable) |
 | Agent tools, agent system prompt, fixed criteria for Q1 / Q7 / Polemik | `server/agent.js` |
+| Literal term search (`mentions`), complete lists (`full_list`, `done.lists`) | `server/agent.js` (`mentionIn`, `fullList`, `overview`); list view in `public/index.html` (`buildLists`) |
+| Editor mode: THBW token check, roles, `GET /api/session` | `server/editor.js`, `server/server.js`; badge and token header in `public/index.html` |
 | Agent loop, streaming events, step labels, citation guard of the agent | `server/agent.js` (`run()`, `describe()`); SSE endpoint `server/agentStream.js` |
 | Chat UI: layout, conversations, citation cards | `public/index.html` |
 | Sub-path the app is served under | `BASE_PATH` in `server/server.js` (default `/chat`) |
 | `classify_letters`: batching, cache reuse, background jobs, 429 handling | `server/classify.js` |
 | Providers, models, thinking settings, batch pool, 429 retries | `server/llm.js`; variables in `.env.example` |
 | Embedding and rerank providers | `server/embed.js`, `server/rerank.js` |
-| Rate limits, concurrency cap, request size limits | `server/abuse.js` |
+| Question limits per device (cookie), concurrency cap, request size limits | `server/abuse.js` |
 | Agent log modes | `server/agentLog.js` (`AGENT_LOG`, `LOG_DIR`) |
 | Data dir, `.env` loading, production switches | `server/config.js` |
 | Public-only build, masking of non-public references, the check | `scripts/buildCorpus.js`, `scripts/publicData.js`, `scripts/checkPublicData.js` |
@@ -118,6 +126,14 @@ turn them on, so the evals run unthrottled locally. A server started with
 - `CHUNK_MIN_SCORE` is 0.6 because 0.5 let the small-talk question pull in letters through
   commentary passages (comment in `server/server.js`). Re-measure if the chunk index or
   embedding model changes.
+- Editor mode never trusts the browser: the page sends the THBW login token, the server
+  asks the THBW API (`server/editor.js`) and only `req.editor` counts. It changes limits
+  and the classify cap, never which letters are visible. Never log a token or a device id;
+  the THBW token carries the editor's password hash (THBW's login puts the whole account
+  into it).
+- "Welche Briefe erwähnen X?" takes X literally (`mentions`); do not add synonyms to the
+  search or the prompt. A complete list must come from the tool's own result set
+  (`FULL_LIST`), never from ids the model typed.
 
 ## Open items
 
@@ -133,6 +149,13 @@ turn them on, so the evals run unthrottled locally. A server started with
   Netways portal (Global Rate Limits); should be raised before going public.
 - **Rerank in deployment.** `RERANK_PROVIDER=netways` calls Netways' `bge-reranker-v2-m3`
   (scores within 0.001 of the sidecar, identical eval); production needs no sidecar.
-- **Content questions without tags remain weak.** In the retrieval eval of 2026-11-13,
-  `gen_inhalt_traum` reached 21% recall (15% on untagged letters) and `gen_inhalt_gicht`
-  62%.
+- **Content questions without tags remain weak on `/api/chat`.** In the retrieval eval of
+  2026-11-13, `gen_inhalt_traum` reached 21% recall (15% on untagged letters) and
+  `gen_inhalt_gicht` 62%. The agent answers "Welche Briefe erwähnen X?" with the literal
+  `mentions` list instead (100% of the regest gold for Gicht, Komet, Pest; README, Chat UI).
+- **Editor mode in production** needs `THBW_API_URL` reachable from the container
+  (`Docs/DEPLOYMENT.md`, Editor mode) and the editors' THBW accounts (role Admin,
+  Mitarbeiter or Hiwi).
+- **Device cookie and the privacy notice**: expected to need no consent (§ 25 Abs. 2 Nr. 2
+  TDDDG); the academy's data protection officer should confirm (`Docs/DEPLOYMENT.md`,
+  Privacy).

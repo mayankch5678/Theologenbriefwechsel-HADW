@@ -27,6 +27,10 @@ https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
   an nginx snippet for `/chat` and a data refresh script. Before going live:
   rotate the keys, and raise the Netways Qwen limit (about 33,000 tokens a
   minute, measured 2026-11-13; Deployment below).
+- Decided with Daniel Degen (2026-11): editors logged in on the THBW website
+  get an editor mode, the question limit counts per device instead of per IP
+  address, and "Welche Briefe erwähnen X?" takes the term literally and shows
+  the complete list (branch `admin-device-lists`, 2026-11-21).
 
 ## What it does
 
@@ -169,7 +173,7 @@ itself:
 | Tool | What it does |
 |---|---|
 | `search_letters` | the hybrid retrieval above, as a tool |
-| `filter_letters` | metadata filter over the whole public archive (sender, recipient, years, places, subject, subject category, female sender, regest contains …) |
+| `filter_letters` | metadata filter over the whole public archive (sender, recipient, years, places, subject, subject category, female sender, regest contains, `mentions` …); `full_list` hands the complete result to the page |
 | `count_by` | group-by count over the archive or a filtered subset (e.g. subjects of category *Ereignis*) |
 | `list_values` | exact spellings of subjects / names / places with letter counts |
 | `classify_letters` | reads every regest in scope with a criterion and labels the agent defines at question time, quote required, aggregated per author; cached; large scopes run as a background job (`server/classify.js`) |
@@ -217,8 +221,8 @@ result tells the model to narrow the scope with a filter or to say that this
 archive-wide analysis is not available publicly. Cached criteria answer as
 before, also when reworded; a cache that covers at least 90% of the scope
 answers with the missing letters stated. `CLASSIFY_PUBLIC_MAX=off` lifts the
-cap (development, a later admin mode); `scripts/topUpClassify.js` fills the
-caches offline after a data refresh.
+cap (development); a logged-in THBW editor has no cap (Editor mode, below);
+`scripts/topUpClassify.js` fills the caches offline after a data refresh.
 
 The system prompt fixes the exact criterion and labels for four archive-wide
 questions, so their cached runs are reused reliably (in the public service the
@@ -253,11 +257,14 @@ npm run check:regests     # data/regest-check.jsonl — every editorial regest c
 ```
 
 The agent path has its own evaluation, `npm run eval:agent` (`test/agentEval.js`,
-16 questions: Daniel's research questions, two foreign-news variants and six
-handwritten questions from the retrieval set):
+18 questions: Daniel's research questions, two foreign-news variants, six
+handwritten questions from the retrieval set and two "Welche Briefe erwähnen
+X?" questions):
 per question it checks what can be checked deterministically — tools used,
 step count, strings and ids the answer must (not) contain, citation
-precision against the gold fixtures — and writes `test/agent-review-latest.md`
+precision against the gold fixtures, for the two list questions that the
+complete list holds every letter of the regest gold and that no synonym was
+searched — and writes `test/agent-review-latest.md`
 with every trace and answer for human grading. Hard failures (an `intern`
 letter, an id no tool returned) exit 1.
 
@@ -290,7 +297,7 @@ one `data: {json}` line per event:
 | `delta` | answer text as it is generated |
 | `reset` | replace the text shown so far (`reason:"citation"` when the citation guard rewrites the answer) |
 | `wait` | a model call is retried after a pause (`reason:"rate_limit"` on a 429: waits of 3, 8 and 15 s) |
-| `done` | the final answer, `sources` and the `agent` object of `/api/agent` (trace, citedIds, usage, jobs) |
+| `done` | the final answer, `sources`, `lists` (complete result sets, below) and the `agent` object of `/api/agent` (trace, citedIds, usage, jobs) |
 | `error` | the run failed; message in German |
 
 Every model call of the loop streams, because only its output shows whether it
@@ -316,6 +323,51 @@ key per conversation; the page works without it). The sidebar lists them
 newest first, with delete (button or right-click, with undo). Follow-ups send
 the last three completed question/answer pairs, as before. Cited letters are
 shown as cards linking to `https://thbw.hadw-bw.de/brief/{id}`.
+
+**Complete lists.** For "Welche Briefe …" questions the agent calls
+`filter_letters` (or `search_letters`) with `full_list: true`. The tool's
+complete result set goes to the page in `done.lists`; the model sees one page
+of it, spread over the period, and an overview of the whole set (period, most
+frequent senders and recipients) for its summary, so it does not type out
+hundreds of lines. Under the answer each list is collapsed: its title ("Alle 48
+Briefe, die „Gicht“ nennen"), what was searched, and the subjects that match
+only through the editors' synonym ring ("Verwandt, nicht in der Liste:
+Schlagwort „Podagra“ (Variante „Fußgicht“): 40 Briefe"); opened, every letter
+with link, date and sender → recipient, rows found only in a keyword marked
+("nur Schlagwort „Gicht“"), and "Liste kopieren" (tab-separated, with the
+Fundstelle of every row). Search hits are labelled as ranked hits, not as a
+complete list. A list holds exactly the letters the tool found (public only),
+at most 2,000 (stated when cut); the citation guard still applies to the
+answer text.
+
+"Welche Briefe erwähnen X?" uses `mentions`: the term in the editorial regest
+or in the name of a subject keyword, case and umlauts folded, a plural "-en"
+dropped, never the synonym ring and never person or place keywords (they have
+their own filters; the place "Pest" in Hungary would otherwise join the
+plague). Measured on Netways against the regest gold (2026-11-20, two runs per
+question, the old code first):
+
+| Question | before: letters named, precision, recall | after: complete list, precision, recall |
+|---|---|---|
+| Gicht | 84 / 28 letters, 42% / 96%, 90% / 69%, Podagra mixed in | 48 letters (39 regest, 9 keyword only), 81%, 100% |
+| den Kometen | 31, 77%, 80% | 37 (30 + 7), 81%, 100% |
+| die Pest | 12 / 35, 67% / 43%, 2% / 3%, Seuche and Epidemie searched | 619 (478 + 141), 77%, 100% |
+
+The letters outside the regest gold are those the editors tagged with the
+term (Gicht, Handgicht, Komet von 1577 …) whose regest does not repeat it. One
+tool step instead of two or three; 5 to 6 s on a fresh Netways minute, about
+60 s when the previous question used it up (before: 64 to 83 s).
+
+**Editor mode on the page.** The page reads the THBW login token
+(`localStorage.token`, same origin) and sends it as `x-access-token`;
+`GET api/session` says whether it belongs to an editor. An editor sees a
+"Redaktionsmodus" badge in the top bar and "Angemeldet als … ·
+Redaktionsmodus" in the sidebar; a guest, where editor mode is configured, a
+discreet "Für Redaktion: auf der THBW-Seite anmelden". Logout on the website
+removes the token and ends the mode, in open tabs too (storage event). A
+browser's first question is answered 403 `device_required` with the device
+cookie; the page sends it again at once (`Docs/DEPLOYMENT.md`, Question limit
+per device).
 
 **Sub-path.** The page uses relative URLs only. The server routes requests
 under `BASE_PATH` (default `/chat`) as if they came to the root and
@@ -353,9 +405,11 @@ hard assertions pass and 7 of 66 questions differ from the baseline, 6 of them
 with fewer sources or higher precision; the same 6 differ on the development data,
 so they come from the Netways query vectors, not from the public build.
 
-`npm test` runs the unit tests (`node --test`): abuse limits, the classify cap,
-the log modes, the masking of non-public references, the vector reuse and the
-429 handling of the chat client.
+`npm test` runs the unit tests (`node --test`): limits per device, editor
+mode against a fake THBW API, the classify cap for guests and editors, the
+literal term search and complete lists, the log modes, the masking of
+non-public references, the vector reuse and the 429 handling of the chat
+client.
 
 Agent eval on the public-only data dir with Netways query vectors and rerank
 (2026-11-13, `CLASSIFY_PUBLIC_MAX=300`, same code for both models):
@@ -390,10 +444,15 @@ deployment, data refresh, monitoring, privacy, configuration table).
 - **Models**: Netways only (`LLM_PROVIDER`, `LLM_BATCH_PROVIDER`, `EMBED_PROVIDER`,
   `RERANK_PROVIDER` = `netways`); no Ollama, no Python sidecar, no DeepSeek key.
 - **Limits** (`server/abuse.js`, on with `NODE_ENV=production`): 20 questions per
-  client per 10 minutes, 4 agent runs at once, questions up to 2,000 characters,
-  history trimmed, German JSON errors (`429 rate_limited` / `busy`); the client
-  address comes from `X-Forwarded-For` only with `TRUST_PROXY` set. New
-  archive-wide `classify_letters` runs are refused (`CLASSIFY_PUBLIC_MAX`, 300).
+  device (session cookie `thbw_device`, set on a browser's first question, not
+  per IP address) per 10 minutes, 4 agent runs at once, questions up to 2,000
+  characters, history trimmed, German JSON errors (`429 rate_limited` / `busy`,
+  `403 device_required`). New archive-wide `classify_letters` runs are refused
+  for guests (`CLASSIFY_PUBLIC_MAX`, 300).
+- **Editor mode** (`server/editor.js`): a visitor logged in on the THBW website
+  as Admin, Mitarbeiter or Hiwi starts archive-wide runs and has no question
+  limit; the token is checked against the THBW API (`THBW_API_URL`), no
+  shared secret.
 - **Logging**: `AGENT_LOG=questions` writes question, time, steps and tools to
   `LOG_DIR/agent-log.jsonl`, no answer and no IP.
 - **Files**: `Dockerfile` (Node 24 slim, non-root, `npm ci --omit=dev`, data
@@ -432,7 +491,8 @@ server/
   config.js            DATA_DIR, LOG_DIR, PUBLIC_ONLY, .env loading
   embed.js             query and index embeddings (Ollama or Netways)
   rerank.js            rerank providers (sidecar or Netways)
-  abuse.js             rate limits, concurrency cap, size limits
+  abuse.js             question limits per device (cookie), concurrency cap, size limits
+  editor.js            editor mode: THBW login tokens checked against the THBW API
   agentLog.js          agent log modes
 public/
   index.html           Chat UI (single static page; conversations in localStorage)
@@ -461,16 +521,17 @@ data/                  Generated artefacts and caches (development data dir), gi
   and is instructed to say so rather than invent it.
 - Retrieval is brute-force cosine similarity in Node. Fine at 36k documents; well
   beyond this scale it would need a real vector index (sqlite-vec, FAISS).
-- No login and no admin role. The public service holds public letters only, so it
-  needs none; editors who want intern letters or archive-wide classify runs use a
-  development setup (or a later admin mode).
+- No login of its own. Editors logged in on the THBW website get editor mode
+  (archive-wide classify runs, no question limit); the data is public-only for
+  everyone, so editors who want intern letters use a development setup.
 - Every question now takes the agent path: on ten simple questions (2026-11-13)
   it took 61 s in total against 36 s for `/api/chat` (two model calls instead
   of one), with the first research step on screen after about 1.5 s. On
-  letter, correspondence and fact questions it matched or beat `/api/chat`;
-  on "Welche Briefe erwähnen Gicht?" it widened the question to Podagra and
-  left part of the list unnamed (precision 42% vs 77% against the regest
-  gold).
+  letter, correspondence and fact questions it matched or beat `/api/chat`.
+- "Welche Briefe erwähnen X?" finds the literal term in regests and subject
+  keywords, not synonyms in the letter's own wording that neither carries
+  (a Latin "podagra" in an untagged transcription is not found under Gicht).
+  The editors' synonym ring is named next to the list, never counted.
 - Conversations live only in the browser that asked them; there is no server
   copy and no sharing.
 - Generation is a cloud call: the retrieved *public* letters and the question go to

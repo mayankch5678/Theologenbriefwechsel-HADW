@@ -32,7 +32,7 @@ is not such a build.
    create the configuration:
 
    ```bash
-   cp .env.production.example .env.production   # fill in NETWAYS_API_KEY and MONGO_URI
+   cp .env.production.example .env.production   # fill in NETWAYS_API_KEY and MONGO_URI, check THBW_API_URL
    chmod 600 .env.production
    ```
 
@@ -127,15 +127,17 @@ letters/s on Netways, so 1,000 new letters add about 40 minutes to step 2.
 | `EMBED_PROVIDER` | `netways` | query vectors (and index builds) |
 | `RERANK_PROVIDER` | `netways` | `sidecar` (default, rerank/server.py), `netways` or `off` |
 | `RERANK_MIN` | `0.3` | rerank threshold for embedding-only extras |
-| `TRUST_PROXY` | `loopback,uniquelocal` | addresses whose `X-Forwarded-For` is believed; unset = ignore the header |
-| `RATE_LIMIT_QUESTIONS` | 20 (P) | questions per client per window; 0 = off (development default) |
-| `RATE_LIMIT_RETRIEVE` | 60 (P) | `/api/retrieve` calls per client per window |
+| `TRUST_PROXY` | `loopback,uniquelocal` | addresses whose `X-Forwarded-Proto` is believed (Secure flag of the device cookie); unset = ignore it |
+| `THBW_API_URL` | `https://thbw.hadw-bw.de/api/v1` | THBW API that checks editors' login tokens (editor mode, below); unset = off, every visitor a guest |
+| `EDITOR_ROLES` | `Admin,Mitarbeiter,Hiwi` | THBW roles that count as editors |
+| `RATE_LIMIT_QUESTIONS` | 20 (P) | questions per device per window; 0 = off (development default); editors exempt |
+| `RATE_LIMIT_RETRIEVE` | 60 (P) | `/api/retrieve` calls per device per window |
 | `RATE_LIMIT_WINDOW_MIN` | 10 | window in minutes |
 | `AGENT_MAX_CONCURRENT` | 4 | agent requests open at once, all clients |
 | `MAX_MESSAGE_CHARS` | 2000 | longest question; longer ones get 413 |
 | `MAX_HISTORY_ENTRIES` / `MAX_HISTORY_ENTRY_CHARS` | 12 / 4000 | history is trimmed to this before the handlers |
 | `BODY_LIMIT` | `512kb` | largest request body |
-| `CLASSIFY_PUBLIC_MAX` | 300 (P) | a classify call that would read more uncached regests is refused; `off` lifts it |
+| `CLASSIFY_PUBLIC_MAX` | 300 (P) | a guest's classify call that would read more uncached regests is refused; `off` lifts it; editors have no cap |
 | `AGENT_LOG` | `questions` (P) | `off`, `questions` or `full` (development default) |
 | `MONGO_URI` | for refreshes | MongoDB with the restored `letters` database |
 | `APP_VERSION` | build arg | shown in `/api/health` |
@@ -143,7 +145,56 @@ letters/s on Netways, so 1,000 new letters add about 40 minutes to step 2.
 Over a limit the API answers with JSON the page shows as is:
 `429 {"error": "Zu viele Anfragen in kurzer Zeit (höchstens 20 in 10 Minuten). Bitte versuchen Sie es in etwa 10 Minuten erneut.", "code": "rate_limited", "retryAfter": 600}`
 (`Retry-After` header too); `code: "busy"` when all agent slots are taken;
-413 `message_too_long` / `too_large`; 400 `bad_json`.
+413 `message_too_long` / `too_large`; 400 `bad_json`; 403 `device_required`
+for a question without a valid device cookie (the page then sends it again
+once with the cookie it just got; a script without cookies always gets 403).
+
+## Question limit per device
+
+Questions are counted per browser, not per IP address (the institute's staff
+share addresses). A browser's first question is answered 403
+`device_required` together with the cookie `thbw_device`, and the page sends
+the question again at once. The cookie holds a random id and an HMAC of it
+(key generated at each start, so a restart resets ids and counts together);
+it is a session cookie, `HttpOnly`, `SameSite=Strict`, path `/chat/`, and
+`Secure` once `TRUST_PROXY` lets the app see the HTTPS of nginx. Counts live in
+memory for the window (10 minutes) and are never written. A new browser, a
+private window or deleted cookies make a new device; a script that keeps
+cookies can do the same, so the ceiling against floods is
+`AGENT_MAX_CONCURRENT` (4 runs at once). Requests without a valid cookie are
+refused, never served from a shared budget. With `RATE_LIMIT_QUESTIONS=0` (the
+refresh script's eval) no cookie is needed.
+
+## Editor mode
+
+Editors are the THBW website's own accounts; visitors never log in to the
+chatbot. An editor logged in on https://thbw.hadw-bw.de (THBW role Admin,
+Mitarbeiter or Hiwi, `EDITOR_ROLES`) gets in the chatbot: new archive-wide
+`classify_letters` runs (no `CLASSIFY_PUBLIC_MAX`) and no question limit. The
+data stays public-only. Gast accounts can log in to THBW but count as guests.
+New editor accounts are created in THBW as before (Mitarbeiter form); the
+chatbot needs no account list.
+
+How it works: the THBW client keeps its login token in `localStorage`
+(`token`, set on login, removed on logout). The chatbot page is on the same
+origin, reads it and sends it as `x-access-token`. The server checks it with
+`GET {THBW_API_URL}/Mitarbeiter/{id from the token}`: THBW verifies every token
+before any route and answers 402 for a bad signature or an expired token; a
+valid one returns the current account, so the current role counts. The same
+request with an altered signature must be refused, otherwise the check fails
+closed (THBW would no longer be verifying tokens). No JWT secret is shared;
+results are cached for 5 minutes per token (as a hash). Logout on the website
+removes the token, which ends editor mode in the chatbot (open tabs drop the
+"Redaktionsmodus" badge at once). If the THBW API cannot be reached, editors
+are guests until it can.
+
+The app container must reach `THBW_API_URL`. The public URL
+`https://thbw.hadw-bw.de/api/v1` works if the host can reach its own public
+name; otherwise use the THBW server on the host, e.g.
+`http://host.docker.internal:8080/api/v1` with
+`extra_hosts: ["host.docker.internal:host-gateway"]` on the `app` service.
+`/chat/api/health` shows `editorMode` (`enabled`, `roles`, counts of editors,
+refusals and errors since start).
 
 ## Monitoring
 
@@ -151,7 +202,9 @@ Over a limit the API answers with JSON the page shows as is:
 are loaded; the container's `HEALTHCHECK` uses it. Alert when it does not answer
 or `ok` is not true. Useful fields: `data.release` (which data set is live),
 `data.publicCheck.ok`, `letters` (22,812 on the 2026-11-13 dump), `rerank`,
-`limits.agentRuns.active`, `limits.rejected` (rate, busy, size since start),
+`limits.agentRuns.active`, `limits.rejected` (rate, device, busy, size since
+start), `limits.devices` (devices with questions in the window), `editorMode`
+(`errors` > 0: the THBW API was not reachable or answered unexpectedly),
 `version`, `uptimeS`.
 
 ## Privacy
@@ -162,8 +215,22 @@ or `ok` is not true. Useful fields: `data.release` (which data set is live),
   random run id, the number of steps, the tools used, how many letters were
   cited and whether the visitor stopped the run. No answer, no IP address, no
   user agent, no cookie. `full` adds tool traces and answers.
-  The rate limiter keeps salted hashes of client addresses in memory for at most
-  the window; they are never written.
+- Cookie `thbw_device` (question limit per device, above): a random id with
+  no other content, set only when a browser asks its first question, session
+  cookie, only for `/chat/`. The server keeps the id with the times of its
+  questions in memory for at most the window (10 minutes) and never writes
+  it. Assessment for the privacy notice: it serves only to protect the
+  chatbot the visitor is using from overload, which the DSK guidance on
+  § 25 TDDDG counts towards the requested service (OH Digitale Dienste,
+  Version 1.2, Rn. 74, 83); it carries a unique id, which the same guidance
+  asks to keep to the minimum (Rn. 81). We expect no consent to be needed
+  (§ 25 Abs. 2 Nr. 2 TDDDG); the academy's data protection officer should
+  confirm this before the notice is published.
+- Editor mode: for a visitor logged in on the THBW website the page reads
+  the THBW login token from `localStorage` and sends it to the chatbot server,
+  which passes it to the THBW API once every 5 minutes and keeps only a hash of
+  it with the editor's name and role in memory. Nothing of it is logged. For
+  guests nothing is read or sent.
 - nginx itself logs client IPs in its access log; that is the host's existing
   logging and belongs in the same privacy notice.
 - Retention of `agent-log.jsonl`: logrotate on the host, for example
