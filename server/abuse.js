@@ -112,7 +112,10 @@ export function createAbuseGuard() {
 
     const bucket = api.startsWith("/api/retrieve") ? "retrieve" : "questions";
     const limit = cfg[bucket];
-    if (limit > 0) {
+    // Logged-in THBW editors (req.editor, set by server/editor.js from a
+    // verified token) have no question limit; size limits and the agent
+    // concurrency cap below still apply.
+    if (limit > 0 && !req.editor) {
       const wait = take(bucket, clientKey(req.ip), limit, Date.now());
       if (wait) {
         rejected.rate++;

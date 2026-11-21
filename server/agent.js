@@ -666,11 +666,16 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       return { feld: field, treffer_gesamt: sorted.length, werte: sorted.slice(0, cap).map(([wert, briefe]) => ({ wert, briefe })) };
     },
 
-    async classify_letters({ criterion, labels, filter, group_by, min_letters, sort_by }) {
+    // ctx.editor: a logged-in THBW editor (server/editor.js) may start new
+    // archive-wide runs; for guests CLASSIFY_PUBLIC_MAX applies (classify.js).
+    async classify_letters({ criterion, labels, filter, group_by, min_letters, sort_by }, ctx = {}) {
       await Promise.all([loadPlaces(), loadRegestIssues()]);
       const indices = filtered(filter || {});
       if (!indices.length) return { error: "Der Filter trifft keinen Brief." };
-      return classifier.classify({ criterion, labels, indices, group_by: group_by || "sender", min_letters: clampInt(min_letters, 5, 1000), sort_by });
+      return classifier.classify({
+        criterion, labels, indices, group_by: group_by || "sender", min_letters: clampInt(min_letters, 5, 1000), sort_by,
+        ...(ctx.editor ? { maxNew: Infinity } : {}),
+      });
     },
 
     async regest_issues({ art, limit, offset }) {
@@ -809,8 +814,11 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
   // The streamed text is provisional: the returned answer is the one that
   // counts. opts.signal stops the loop: no model call starts after an abort,
   // a running one is cancelled, and a running tool is left to finish on its
-  // own (a classify_letters batch still fills its cache).
-  async function run(question, history = [], { signal, onEvent } = {}) {
+  // own (a classify_letters batch still fills its cache). opts.editor: the
+  // question comes from a logged-in THBW editor (the server decides that,
+  // never the browser); tools get it as their second argument.
+  async function run(question, history = [], { signal, onEvent, editor = false } = {}) {
+    const ctx = { editor: editor === true };
     const id = randomUUID().slice(0, 8);
     const tag = `[agent ${id}]`;
     const emit = onEvent || (() => {});
@@ -952,7 +960,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
             else if (unknown.length) result = { error: `Unbekannte Argumente für ${name}: ${unknown.join(", ")}. Erlaubt sind: ${[...TOOL_ARGS[name]].join(", ")}. Bitte mit gültigen Argumenten erneut aufrufen.` };
             else {
               try {
-                const pending = Promise.resolve().then(() => fn(args));
+                const pending = Promise.resolve().then(() => fn(args, ctx));
                 pending.catch(() => {});
                 result = await (abortGate ? Promise.race([pending, abortGate]) : pending);
               } catch (err) {

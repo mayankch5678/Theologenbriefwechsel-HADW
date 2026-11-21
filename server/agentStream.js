@@ -48,7 +48,8 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
 
     const started = Date.now();
     try {
-      const out = await agent.run(message, sanitizeHistory(rawHistory), { signal: controller.signal, onEvent: send });
+      // req.editor: set by server/editor.js from a verified THBW login token.
+      const out = await agent.run(message, sanitizeHistory(rawHistory), { signal: controller.signal, onEvent: send, editor: Boolean(req.editor) });
       if (!out.aborted) {
         send({
           type: "done",

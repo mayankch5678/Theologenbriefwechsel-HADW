@@ -137,6 +137,11 @@
   .conv:focus-within .conv-del, .conv.active .conv-del { opacity: 1; }
   .side-foot { padding: 10px 18px 14px; font-size: 0.76rem; color: var(--muted); border-top: 1px solid var(--line); }
   .side-foot a { color: inherit; }
+  .session { margin-top: 6px; overflow-wrap: anywhere; }
+  .session .who { color: var(--ink-2); }
+  /* editor mode (logged in on the THBW site), visible at every width */
+  .mode-pill { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.78rem; font-weight: 600; white-space: nowrap; cursor: default; }
+  .mode-pill svg.i { width: 14px; height: 14px; }
 
   /* ---- main column ---- */
   .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -471,7 +476,7 @@
     </button>
     <div class="side-label">Gespräche</div>
     <nav class="conv-list" id="convList"></nav>
-    <div class="side-foot" id="sideFoot">Gespräche werden nur in diesem Browser gespeichert.</div>
+    <div class="side-foot" id="sideFoot">Gespräche werden nur in diesem Browser gespeichert.<div class="session" id="session" hidden></div></div>
   </aside>
   <div class="scrim" id="scrim"></div>
 
@@ -481,6 +486,7 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <h1 id="convTitle">Neues Gespräch</h1>
+      <span class="mode-pill" id="modePill" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>Redaktionsmodus</span>
       <a class="archive-link" href="https://thbw.hadw-bw.de/" target="_blank" rel="noopener" title="Datenbank der Theologenbriefwechsel in neuem Tab">
         <span class="label">Zum Archiv</span>
         <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
@@ -518,6 +524,7 @@
 // under a sub-path (https://thbw.hadw-bw.de/chat/).
 
 const LETTER_URL = 'https://thbw.hadw-bw.de/brief/';
+const LOGIN_URL = '/login';       // the THBW website's login page (same origin as /chat/)
 const HISTORY_TURNS = 3;          // question/answer pairs sent for follow-ups, as before
 const HISTORY_CHARS = 2000;       // the server keeps 700 per entry (sanitizeHistory)
 const CARDS_SHOWN = 8;            // cited-letter cards before "show all"
@@ -576,6 +583,20 @@ const store = {
   },
 };
 const isQuota = (err) => err && (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014);
+
+// Editor mode. The THBW website on the same origin keeps its login token in
+// localStorage ("token", expiry "exp_maxTime" in seconds; its Login.js). The
+// page sends it as x-access-token; only the server decides whether it belongs
+// to an editor. Logging out on the website removes it, which ends editor
+// mode here too (other tabs hear it through the storage event).
+function thbwToken() {
+  try {
+    const token = localStorage.getItem('token');
+    const exp = Number(localStorage.getItem('exp_maxTime'));
+    return token && !(exp && exp * 1000 <= Date.now()) ? token : null;
+  } catch { return null; }
+}
+const authHeaders = () => { const t = thbwToken(); return t ? { 'x-access-token': t } : {}; };
 
 const memory = new Map(); // id -> conversation (the source of truth while the page runs)
 let index = [];           // [{id, title, updated}], newest first
@@ -1309,7 +1330,7 @@ async function runTurn(c, turn, view) {
   try {
     const res = await fetch('api/agent/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)) }),
       signal: controller.signal,
     });
@@ -1368,6 +1389,7 @@ async function runTurn(c, turn, view) {
     if (conv === c) view.final();
     renderSidebar();
     $('live').textContent = turn.status === 'done' ? 'Antwort fertig.' : turn.status === 'stopped' ? 'Antwort abgebrochen.' : 'Fehler bei der Antwort.';
+    if (thbwToken() || session.editor) checkSession(); // a token may have expired during a long run
   }
 }
 
@@ -1451,6 +1473,46 @@ async function pollJobs() {
 }
 
 // ---------------------------------------------------------------------------
+// Editor mode on screen: a pill in the top bar and a line in the sidebar for
+// an editor; for a guest, where editor mode exists, a discreet login link.
+let session = { editorMode: false, editor: null, loggedIn: false };
+function renderSession() {
+  const box = $('session');
+  const pill = $('modePill');
+  box.replaceChildren();
+  pill.hidden = !session.editor;
+  if (session.editor) {
+    pill.title = `Angemeldet als ${session.editor.name} auf der THBW-Seite: archivweite Auswertungen erlaubt, kein Fragenlimit.`;
+    box.appendChild(el('span', 'who', `Angemeldet als ${session.editor.name} · Redaktionsmodus`));
+  } else if (session.editorMode && !session.loggedIn) {
+    const a = el('a', null, 'Für Redaktion: auf der THBW-Seite anmelden');
+    a.href = LOGIN_URL;
+    box.appendChild(a);
+  }
+  box.hidden = !box.childNodes.length;
+}
+async function checkSession() {
+  if (!thbwToken() && (session.editor || session.loggedIn)) {
+    session = { ...session, editor: null, loggedIn: false }; // logged out: drop the mode at once
+    renderSession();
+  }
+  try {
+    const res = await fetch('api/session', { headers: authHeaders(), cache: 'no-store' });
+    if (!res.ok) return;
+    const s = await res.json();
+    session = {
+      editorMode: Boolean(s.editorMode),
+      editor: s.editor && typeof s.editor.name === 'string' ? { name: s.editor.name, role: String(s.editor.role || '') } : null,
+      loggedIn: Boolean(s.loggedIn),
+    };
+    renderSession();
+  } catch { /* keep the last state; the server decides per request anyway */ }
+}
+window.addEventListener('storage', (e) => { if (e.key === 'token' || e.key === null) checkSession(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) checkSession(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkSession(); });
+
+// ---------------------------------------------------------------------------
 // Start: example questions, provider note, stored conversations.
 const PROVIDERS = { deepseek: 'DeepSeek', zhipu: 'Zhipu', netways: 'Netways Managed AI', 'netways-gptoss': 'Netways Managed AI' };
 async function init() {
@@ -1460,6 +1522,7 @@ async function init() {
   showConversation(c);
   updateSend();
   if (!coarse) input.focus();
+  checkSession();
   try {
     const res = await fetch('api/questions');
     if (res.ok) {

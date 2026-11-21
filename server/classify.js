@@ -32,8 +32,8 @@ const SYNC_MAX = Number(process.env.CLASSIFY_SYNC_MAX || 300);
 // holds yet is refused, and the tool result tells the model to narrow the
 // scope or say that the analysis is not available publicly. Cached criteria
 // answer as before. Default 300 with NODE_ENV=production, otherwise "off";
-// "off" lifts the cap (development, offline runs, a later admin mode, which
-// can also pass maxNew per call).
+// "off" lifts the cap (development, offline runs). A logged-in THBW editor
+// has no cap: the agent passes maxNew: Infinity for them (server/editor.js).
 export const CLASSIFY_PUBLIC_MAX = (() => {
   const v = process.env.CLASSIFY_PUBLIC_MAX;
   if (v === undefined || v === "") return PRODUCTION ? 300 : Infinity;

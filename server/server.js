@@ -22,6 +22,7 @@ import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
 import { createAbuseGuard } from "./abuse.js";
+import { createEditorAuth } from "./editor.js";
 import { AGENT_LOG, AGENT_LOG_FILE, logAgentRun } from "./agentLog.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1063,6 +1064,7 @@ function trustProxy() {
 }
 
 const guard = createAbuseGuard();
+const editorAuth = createEditorAuth();
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", trustProxy());
@@ -1085,8 +1087,18 @@ if (BASE_PATH) {
 if (!PRODUCTION) app.use(cors());
 app.use(express.json({ limit: process.env.BODY_LIMIT || "512kb" }));
 app.use(guard.bodyErrors);
+// Logged-in THBW editors (server/editor.js) before the guard: they are exempt
+// from the question limit.
+app.use(editorAuth.middleware);
 app.use(guard.middleware);
 app.use(express.static(PUBLIC_DIR));
+
+// What the page shows about the visitor: editor mode available at all, and
+// whether the THBW login token it sent belongs to an editor.
+app.get("/api/session", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ editorMode: editorAuth.enabled, editor: req.login.editor, loggedIn: req.login.loggedIn });
+});
 
 app.post("/api/chat", async (req, res) => {
   try {
@@ -1340,7 +1352,7 @@ app.post("/api/agent", async (req, res) => {
     if (!agent) return res.status(503).json({ error: "Agent not initialised." });
     const history = sanitizeHistory(rawHistory);
     const started = Date.now();
-    const out = await agent.run(message, history);
+    const out = await agent.run(message, history, { editor: Boolean(req.editor) });
     res.json({
       answer: out.answer,
       agent: {
@@ -1398,6 +1410,7 @@ app.get("/api/health", (req, res) => {
       publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
     },
     classifyPublicMax: Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "off",
+    editorMode: editorAuth.stats(),
     agentLog: AGENT_LOG,
     limits: guard.stats(),
     version: APP_VERSION,
@@ -1439,7 +1452,12 @@ console.log(
   `Limits: questions ${limits.rateLimit}, retrieve ${limits.retrieveLimit}, ` +
     `agent runs ${limits.agentRuns.max ?? "unlimited"} at once, messages up to ${limits.maxMessageChars} chars.`
 );
-console.log(`classify_letters: ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? `at most ${CLASSIFY_PUBLIC_MAX} uncached regests per call` : "no cap"}.`);
+console.log(`classify_letters: ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? `at most ${CLASSIFY_PUBLIC_MAX} uncached regests per call, no cap for editors` : "no cap"}.`);
+console.log(
+  editorAuth.enabled
+    ? `Editor mode: THBW login tokens checked against ${process.env.THBW_API_URL} (roles ${editorAuth.stats().roles.join(", ")}).`
+    : "Editor mode: off (THBW_API_URL not set); every visitor is a guest."
+);
 console.log(`Agent log: ${AGENT_LOG}${AGENT_LOG === "off" ? "" : ` -> ${AGENT_LOG_FILE}`}.`);
 if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
 // Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
