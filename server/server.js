@@ -1052,10 +1052,11 @@ async function generateAnswer(question, context, allowedIds, evidenceIds = [], h
   return { answer, citationRetry, refusalRetry };
 }
 
-// Behind nginx the socket address is the proxy's; only with TRUST_PROXY set
-// to the proxy's address (Express "trust proxy": loopback, uniquelocal, IPs,
-// subnets, or a hop count) is the client taken from X-Forwarded-For. Unset,
-// the header is ignored, so a client cannot pick its own rate-limit bucket.
+// Behind nginx the app sees plain HTTP from the proxy; only with TRUST_PROXY
+// set to the proxy's address (Express "trust proxy": loopback, uniquelocal,
+// IPs, subnets, or a hop count) does it believe X-Forwarded-Proto, so the
+// device cookie is marked Secure on https://thbw.hadw-bw.de (server/abuse.js).
+// Limits no longer use the client address.
 function trustProxy() {
   const v = (process.env.TRUST_PROXY || "").trim();
   if (!v || v === "false" || v === "0") return false;
@@ -1471,7 +1472,7 @@ if (PRODUCTION) {
   ].filter(Boolean);
   if (off.length) console.warn(`WARNING: production should use Netways for everything; set ${off.join(", ")} to netways.`);
 }
-if (PRODUCTION && !trustProxy()) console.warn("WARNING: TRUST_PROXY is not set; behind a proxy every visitor shares one rate-limit bucket.");
+if (PRODUCTION && !trustProxy()) console.warn("WARNING: TRUST_PROXY is not set; behind the HTTPS proxy the device cookie is sent without the Secure flag.");
 app.listen(PORT, () => {
   console.log(`ThBw RAG chatbot running at http://localhost:${PORT}`);
 });

@@ -128,9 +128,13 @@ test("behind the guard, an editor has no question limit; a guest has", async () 
       assert.equal(res.status, 200);
       assert.deepEqual((await res.json()).editor, { name: "Test Redaktion", role: "Admin" });
     }
+    // a forged token is a guest: device cookie first, then limit 1
     const forged = { "x-access-token": mint({ _id: "6b005aa517fb9f3e586eb24a" }, "guessed-secret") };
-    assert.equal((await ask(forged)).status, 200); // a guest's first question
-    assert.equal((await ask(forged)).status, 429); // limit 1 for guests
+    const first = await ask(forged);
+    assert.equal(first.status, 403);
+    const cookie = first.headers.get("set-cookie").split(";")[0];
+    assert.equal((await ask({ ...forged, cookie })).status, 200);
+    assert.equal((await ask({ ...forged, cookie })).status, 429);
   } finally {
     server.close();
   }

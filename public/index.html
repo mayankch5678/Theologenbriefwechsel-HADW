@@ -1328,12 +1328,20 @@ async function runTurn(c, turn, view) {
   let finished = false;
   view.thinking('Plane die Recherche …');
   try {
-    const res = await fetch('api/agent/stream', {
+    const send = () => fetch('api/agent/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)) }),
       signal: controller.signal,
     });
+    let res = await send();
+    // A browser's first question (or the first after a server restart) gets
+    // the device cookie with a 403 device_required; the question goes again
+    // once with it. A second refusal (cookies blocked) is shown as it is.
+    if (res.status === 403) {
+      const body = await res.clone().json().catch(() => ({}));
+      if (body.code === 'device_required') res = await send();
+    }
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
       try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
