@@ -41,6 +41,15 @@ const VOLLTEXT_MAX = 8000;
 const PAGE_MAX = 50;
 const GROUPS_MAX = 50;
 const SOURCES_MAX = 80;
+// A full list goes to the browser with the answer, not to the model (which
+// sees one page). 623 letters mention "Pest"; above this the list is cut and
+// says so (a conversation is kept in localStorage, about 5 MB per origin).
+const FULL_LIST_MAX = 2000;
+// The complete result set a tool attaches for the visitor. A symbol key never
+// reaches JSON.stringify (the model's tool message) or collectIds (the
+// citation guard): the model only ever sees the page it was given.
+const FULL_LIST = Symbol("fullList");
+const de = (n) => n.toLocaleString("de-DE");
 
 const SUBJECT_GROUPS = [
   "Ereignis", "Bibelstelle", "Drucktitel", "Werktitel/zitat",
@@ -65,6 +74,7 @@ const FILTER_PROPERTIES = {
   subject_group: { type: "string", enum: SUBJECT_GROUPS, description: "Kategorie, die mindestens ein Schlagwort des Briefs haben muss." },
   keyword_person: { type: "string", description: "Teilstring einer im Brief erwähnten Person (Schlagwort Personen)." },
   keyword_place: { type: "string", description: "Teilstring eines im Brief erwähnten Orts (Schlagwort Orte)." },
+  mentions: { type: "string", description: "Sachbegriff, den ein Brief nennt: wörtlich im editorischen Regest ODER im Namen eines Sachschlagworts der Editoren. Flexionen und Komposita zählen mit ('Komet' findet 'Kometen', 'Gicht' findet 'Handgicht'), Synonyme nicht. Den Begriff in der Grundform übergeben, so wie die Frage ihn nennt. Für 'Welche Briefe erwähnen X?' bei Themen, Ereignissen, Dingen; für Personen keyword_person/correspondent, für Orte keyword_place." },
   regest_contains: { type: "string", description: "Wort oder Wortgruppe, die wörtlich im editorischen Regest vorkommt (nur Briefe mit echtem Regest)." },
   has_regest: { type: "boolean", description: "true = nur Briefe mit editorischem Regest; false = nur Briefe ohne (reine Metadaten)." },
   has_volltext: { type: "boolean", description: "true = nur Briefe mit Transkription des Originaltexts." },
@@ -91,6 +101,7 @@ const TOOLS = [
         properties: {
           query: { type: "string", description: "Suchanfrage auf Deutsch, möglichst konkret (Begriffe, Namen, Ereignisse)." },
           limit: { type: "integer", description: "Max. Treffer (Standard 20, höchstens 40)." },
+          full_list: { type: "boolean", description: "true = der Nutzer bekommt alle Treffer dieser Suche als Liste unter der Antwort (als Suchtreffer nach Relevanz gekennzeichnet, nicht als vollständige Liste)." },
         },
         required: ["query"],
       },
@@ -109,6 +120,7 @@ const TOOLS = [
           ...FILTER_PROPERTIES,
           limit: { type: "integer", description: `Briefe pro Seite (Standard 20, höchstens ${PAGE_MAX}).` },
           offset: { type: "integer", description: "Startposition für weitere Seiten." },
+          full_list: { type: "boolean", description: "true = diese Treffermenge ist die Antwort auf eine 'Welche Briefe …'-Frage: der Nutzer bekommt ALLE Treffer als Liste unter der Antwort (Nummer, Datum, Absender → Empfänger), du siehst nur die Seite. Dann in der Antwort nicht alle aufzählen." },
         },
       },
     },
@@ -226,6 +238,7 @@ ARBEITSWEISE
 - Zählfragen ("am häufigsten", "wie viele", "welche ... am meisten") beantwortest du AUSSCHLIESSLICH mit count_by. Die Werkzeuge arbeiten über das gesamte öffentliche Archiv; ihre Zahlen sind vollständig und dürfen als solche genannt werden.
 - Metadatenfragen (Absender, Empfänger, Zeitraum, Ort, Geschlecht, Schlagwort) beantwortest du mit filter_letters, nicht mit search_letters.
 - Inhaltsfragen in natürlicher Sprache beantwortest du mit search_letters und prüfst wichtige Treffer mit read_letter.
+- Fragen nach Briefen, die einen Sachbegriff erwähnen oder nennen ("Welche Briefe erwähnen X?", "In welchen Briefen kommt X vor?"): filter_letters mit mentions und full_list: true. Nimm den Begriff WÖRTLICH, wie die Frage ihn nennt, in der Grundform ("den Kometen" → mentions "Komet", "die Pest" → "Pest"); Flexionen und Komposita findet das Werkzeug selbst. KEINE Synonyme, Übersetzungen oder Oberbegriffe in die Suche, die Liste oder die Zahl aufnehmen (für "Gicht" nicht "Podagra", für "Pest" nicht "Seuche"), außer die Frage verlangt sie ausdrücklich. Verwandte Schlagworte (verwandt_nicht_in_liste) zeigt die Seite selbst unter der Liste an: schreibe keine eigene Zeile "Verwandt …" und nenne keine Synonyme aus eigenem Wissen. Die Liste ist genau das Werkzeugergebnis: behaupte nie, Briefe daraus seien ausgeschlossen oder nicht mitgezählt. search_letters nur zusätzlich, wenn mentions nichts findet.
 - Schlagworte (Schlagworte der Editoren) sind das Urteil der Editoren über den Inhalt eines Briefs — ein Brief mit passendem Schlagwort behandelt das Thema, auch wenn das Regest den Begriff nicht wörtlich nennt.
 - Wenn ein Werkzeug nichts liefert, formuliere um oder probiere einen anderen Weg (andere Schreibweise via list_values, anderes Feld), bevor du aufgibst.
 - Fragen nach Haltung/Tendenz/Ton/Position von Autoren oder nach einem Vergleich, der Lesen erfordert ("eher versöhnlich als abgrenzend", "wer äußert sich kritisch über X"): NICHT aus einer Suchstichprobe schließen und NICHT aus Schlagwort-Zählungen (ein Schlagwort nennt das Thema, nicht die Haltung). Stattdessen classify_letters mit einem klaren Kriterium und 2–4 Labels; ohne filter für das ganze Archiv. Pro Frage nur EIN classify_letters-Aufruf — nicht mit umformulierten Kriterien oder Teilfiltern wiederholen (jeder neue Wortlaut ist ein neuer Auftrag, der das Budget halbiert). Bei "welche Autoren sind eher X"-Fragen sort_by auf das Label X und min_letters 10 setzen — die Rangfolge ist der Anteil, nicht die Briefzahl; viel schreibende Autoren getrennt erwähnen. Nenne in der Antwort: Umfang, wie viele Briefe klassifiziert/bestimmbar sind, pro Autor Anteil und Zahlen mit Brief-Nummern und Zitaten, und dass die Labels auf dem Regest-Wortlaut beruhen. Bei Status "laeuft" ausdrücklich als Zwischenstand kennzeichnen. Für Fragen nach Nachrichten aus dem Ausland gilt die Spezialregel unten.
@@ -238,7 +251,7 @@ STRIKTE REGELN FÜR DIE ANTWORT
 1. Jede Aussage über einen Brief wird mit seiner Nummer belegt, immer in der Form "Brief 18495" (auch in Tabellen und Listen: "Brief 18495", nie die nackte Zahl). Nenne AUSSCHLIESSLICH Brief-Nummern, die in den Werkzeugergebnissen vorkamen.
 2. Sage nur, was Regest, Schlagworte, Metadaten oder Transkription hergeben. Keine historische Deutung, keine Hintergrundinformationen aus eigenem Wissen, keine Vermutungen über Motive oder Haltungen, die nicht im Regest stehen. Wenn eine Frage eine Deutung verlangt, die über die Quellen hinausgeht, sage das ausdrücklich und beschränke dich auf das Belegbare.
 3. Unterscheide editorische Regesten von automatisch generierten Zusammenfassungen (im Werkzeugergebnis als "synthetisch" markiert) — letztere nur als "(nur Metadaten)" kennzeichnen.
-4. Nenne bei Listen die Gesamtzahl aus dem Werkzeug und führe dann die Briefe auf (bei mehr als ~25 eine Auswahl mit Hinweis auf die Gesamtzahl). Bei "Welche Briefe ..." ist eine vollständige Aufzählung gewünscht, sofern sie unter ~40 bleibt.
+4. Nenne bei Listen die Gesamtzahl aus dem Werkzeug. Bei "Welche Briefe …"-Fragen rufe das Werkzeug, dessen Treffermenge die Antwort ist, mit full_list: true auf: Der Nutzer sieht dann unter deiner Antwort die vollständige Liste aller Treffer (Nummer, Datum, Absender → Empfänger, Fundstelle). Zähle die Briefe dann NICHT auf, sondern schreibe die Gesamtzahl, eine kurze Zusammenfassung aus dem Feld ueberblick (Zeitraum, häufigste Absender und Empfänger; es gilt für alle Treffer, die gezeigten Briefe sind nur eine Auswahl) und die aussagekräftigsten Briefe (höchstens etwa 10) mit Nummer und einem Satz aus dem Regest; verweise auf die vollständige Liste unter der Antwort. Ohne full_list zählst du bis etwa 25 Briefe vollständig auf, darüber eine Auswahl mit der Gesamtzahl.
 5. Wenn die Daten eine Frage strukturell nicht beantworten können (fehlendes Feld, keine Treffer), sage das klar, statt zu raten. Fehlt etwa nur ein Teil (z.B. Ortszuordnung), erkläre, was du geprüft hast.
 6. Kurz, präzise, ohne Floskeln. Beginne direkt mit der Antwort — keine Einleitung wie "Ich habe genug Daten", keine Entschuldigungen, keine Beschreibung deiner Werkzeugaufrufe.
 7. Stelle keine Rückfragen und biete keine weiteren Schritte an ("Soll ich …?"). Wenn eine Prüfung sinnvoll ist, führe sie selbst mit den Werkzeugen aus, bevor du antwortest.
@@ -330,8 +343,54 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     return n ? list.some((v) => normalize(v).includes(n)) : true;
   };
 
+  // Literal term search ("Welche Briefe erwähnen Gicht?"): the term as the
+  // visitor wrote it, in the editorial regest or in the NAME of one of the
+  // editors' subject keywords. Case, umlauts and punctuation are folded, so
+  // inflections and compounds match ("Komet" finds Kometen, "Gicht" finds
+  // Handgicht); a plural "-en" is dropped when five letters remain
+  // ("Kometen" → komet). The subject thesaurus' synonym ring
+  // (subjectVariants, e.g. "Fußgicht" for the subject Podagra) is NOT
+  // searched: those letters are named separately as related. Before this,
+  // the agent widened "Gicht" to Podagra on its own (precision 42% against
+  // the regest gold, 2026-11-13). Person and place keywords are left out:
+  // they have their own filters, and as plain strings they bring in
+  // homonyms (8 letters carry the place Pest, the town in Hungary).
+  const fold = (s) => normalize(String(s ?? "")).replace(/ä/g, "a").replace(/ö/g, "o").replace(/ü/g, "u").replace(/ß/g, "ss");
+  const termWords = (term) =>
+    fold(term).split(" ").filter(Boolean).map((w) => (w.endsWith("en") && w.length >= 7 ? w.slice(0, -2) : w));
+  const folded = new WeakMap(); // record -> its searchable texts, folded once
+  const foldedOf = (r) => {
+    let f = folded.get(r);
+    if (!f) {
+      const kw = (kind, list) => (list || []).map((v) => ({ kind, value: v, text: fold(v) }));
+      f = {
+        regest: r.regestSynthetic ? "" : fold(r.regest),
+        keywords: kw("Schlagwort", r.keywordSubjects),
+        variants: kw("Variante", r.subjectVariants),
+      };
+      folded.set(r, f);
+    }
+    return f;
+  };
+  const allIn = (text, words) => words.length > 0 && words.every((w) => text.includes(w));
+  // Where the record names the term: "Regest", a keyword ({kind, value}), or null.
+  function mentionIn(r, words) {
+    const f = foldedOf(r);
+    if (allIn(f.regest, words)) return { kind: "Regest" };
+    const k = f.keywords.find((x) => allIn(x.text, words));
+    return k ? { kind: k.kind, value: k.value } : null;
+  }
+  const fundstelle = (m) => (m.kind === "Regest" ? "Regest" : `${m.kind} „${m.value}“`);
+  const mentionWords = new Map(); // term -> words, so matches() does not re-split per record
+  const wordsOf = (term) => {
+    let w = mentionWords.get(term);
+    if (!w) mentionWords.set(term, (w = termWords(term)));
+    return w;
+  };
+
   function matches(r, f) {
     if (!f) return true;
+    if (typeof f.mentions === "string" && f.mentions.trim() && !mentionIn(r, wordsOf(f.mentions))) return false;
     if (f.sender && !has(r.senders || [], f.sender)) return false;
     if (f.recipient && !has(r.recipients || [], f.recipient)) return false;
     if (f.correspondent && !has([...(r.senders || []), ...(r.recipients || [])], f.correspondent)) return false;
@@ -383,38 +442,176 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
 
   const clampInt = (v, def, max) => Math.max(0, Math.min(max, Number.isFinite(Number(v)) && v !== undefined ? Number(v) : def));
 
+  // The visitor's copy of a tool's complete result set: every letter of the
+  // set, public by construction (the tools only walk publicIndices), in the
+  // tool's own order, so the list shows exactly what the tool found.
+  function fullList({ key, kind, title, note, rows, related = [] }) {
+    const letters = rows.slice(0, FULL_LIST_MAX).map(({ i, src }) => {
+      const r = records[i];
+      return {
+        id: String(r.id),
+        date: r.dateDisplay || r.dateIso || "",
+        from: (r.senders || []).join("; "),
+        to: (r.recipients || []).join("; "),
+        ...(src ? { src } : {}),
+      };
+    });
+    return { key, list: { kind, title, note, total: rows.length, truncated: rows.length > FULL_LIST_MAX, letters, ...(related.length ? { related } : {}) } };
+  }
+
+  // Facts about a whole result set, for the summary of a list the model sees
+  // only one page of.
+  function overview(idx) {
+    const years = idx.map((i) => records[i].dateIso?.slice(0, 4)).filter(Boolean).sort();
+    const top = (field) => {
+      const counts = new Map();
+      for (const i of idx) for (const v of new Set(fieldValues(records[i], field))) counts.set(v, (counts.get(v) || 0) + 1);
+      return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([wert, briefe]) => ({ wert, briefe }));
+    };
+    return {
+      hinweis: `Gilt für alle ${idx.length} Briefe, nicht nur für die gezeigten.`,
+      zeitraum: years.length ? (years[0] === years[years.length - 1] ? years[0] : `${years[0]}–${years[years.length - 1]}`) : null,
+      ohne_datum: idx.length - years.length,
+      haeufigste_absender: top("sender"),
+      haeufigste_empfaenger: top("recipient"),
+      mit_regest: idx.filter((i) => !records[i].regestSynthetic).length,
+    };
+  }
+
+  // Which keyword names matched, and which subjects only match through the
+  // thesaurus' synonym ring (reported as related, never counted). A variant
+  // belongs to the subject that every letter carrying it has.
+  const variantOwner = new Map();
+  function ownerOf(variant) {
+    if (!variantOwner.has(variant)) {
+      let common = null;
+      for (const i of publicIndices) {
+        const r = records[i];
+        if (!(r.subjectVariants || []).includes(variant)) continue;
+        const subs = new Set(r.keywordSubjects || []);
+        common = common ? new Set([...common].filter((s) => subs.has(s))) : subs;
+      }
+      variantOwner.set(variant, common?.size === 1 ? [...common][0] : null);
+    }
+    return variantOwner.get(variant);
+  }
+  function mentionSummary(term, words, idx, where, scope) {
+    const values = new Map();
+    let inRegest = 0;
+    for (const i of idx) {
+      if (where.get(i)?.kind === "Regest") inRegest++;
+      for (const value of new Set(foldedOf(records[i]).keywords.filter((k) => allIn(k.text, words)).map((k) => k.value))) {
+        values.set(value, (values.get(value) || 0) + 1);
+      }
+    }
+    const inList = new Set(idx);
+    const related = new Map();
+    for (const i of scope) {
+      if (inList.has(i)) continue;
+      for (const v of foldedOf(records[i]).variants) {
+        if (allIn(v.text, words)) related.set(v.value, (related.get(v.value) || 0) + 1);
+      }
+    }
+    return {
+      eingabe: term,
+      suchform: words.join(" "),
+      im_regest: inRegest,
+      nur_in_schlagworten: idx.length - inRegest,
+      schlagworte: [...values.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 15)
+        .map(([wert, briefe]) => ({ wert, briefe })),
+      ...(related.size
+        ? {
+            verwandt_nicht_in_liste: [...related.entries()]
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 5)
+              .map(([variante, briefe]) => ({ schlagwort: ownerOf(variante), variante, briefe })),
+            hinweis_verwandt: "Diese Briefe tragen ein Schlagwort, dessen Synonym-Variante im Schlagwortregister den Begriff enthält. Sie gehören NICHT zur Liste und nicht zur Zahl. Die Seite zeigt sie selbst unter der Liste als 'verwandt' an; schreibe dazu nichts.",
+          }
+        : {}),
+    };
+  }
+
   const classifier = createClassifier({ records, publicIndices, dataDir, llms: createBatchPool(), fieldValues, embed });
 
   // ---- tools -----------------------------------------------------------------
   const tools = {
-    async search_letters({ query, limit }) {
+    async search_letters({ query, limit, full_list }) {
       if (!query || typeof query !== "string") return { error: "query fehlt" };
       const cap = clampInt(limit, 20, 40);
       const { hits, retrieved } = await hybridSearch(query);
-      return {
+      const out = {
         treffer_gesamt: hits.length,
         erkannte_schlagworte: retrieved.subjects || [],
         erkannte_personen: retrieved.persons || [],
         erkannte_jahre: retrieved.years || [],
+        ...(full_list === true && hits.length
+          ? { hinweis_liste: `Der Nutzer sieht alle ${hits.length} Treffer als Liste unter der Antwort, gekennzeichnet als Suchtreffer nach Relevanz (keine vollständige Liste aller Briefe zum Thema). Zähle sie nicht auf.` }
+          : {}),
         briefe: hits.slice(0, cap).map((h) => ({
           ...compact(h.record),
           grund: h.reasons || [],
           passage: h.chunkText ? h.chunkText.slice(0, 300) : undefined,
         })),
       };
+      if (full_list === true && hits.length) {
+        out[FULL_LIST] = fullList({
+          key: `search:${normalize(query)}`,
+          kind: "search",
+          title: `${de(hits.length)} Treffer der Suche „${query.trim()}“`,
+          note: "nach Relevanz geordnet; keine vollständige Liste aller Briefe zum Thema",
+          rows: hits.map((h) => ({ i: byId.get(String(h.record.id)), src: (h.reasons || [])[0] })),
+        });
+      }
+      return out;
     },
 
-    async filter_letters({ limit, offset, ...f }) {
+    async filter_letters({ limit, offset, full_list, ...f }) {
       await Promise.all([loadPlaces(), loadRegestIssues()]);
       const cap = clampInt(limit, 20, PAGE_MAX);
       const off = clampInt(offset, 0, 1e9);
       const idx = filtered(f).sort((a, b) => (records[a].dateIso || "9999").localeCompare(records[b].dateIso || "9999"));
-      return {
+      const term = typeof f.mentions === "string" && f.mentions.trim() ? f.mentions.trim() : null;
+      const words = term ? wordsOf(term) : null;
+      const where = term ? new Map(idx.map((i) => [i, mentionIn(records[i], words)])) : null;
+      const listed = full_list === true && idx.length > 0;
+      // The model writes the summary of a list it sees only in part: it gets
+      // the overview of the whole set, and on the first call a page spread
+      // over the whole period instead of the earliest letters (the first 20
+      // of 623 Pest letters all date from 1520-1541).
+      const spread = listed && off === 0 && idx.length > cap;
+      const page = spread ? Array.from({ length: cap }, (_, k) => idx[Math.floor((k * idx.length) / cap)]) : idx.slice(off, off + cap);
+      const out = {
         filter: f,
         gesamt: idx.length,
+        ...(term ? { begriff: mentionSummary(term, words, idx, where, filtered({ ...f, mentions: undefined })) } : {}),
+        ...(listed
+          ? {
+              hinweis_liste: `Der Nutzer sieht alle ${idx.length} Briefe als Liste unter der Antwort (Nummer, Datum, Absender → Empfänger${term ? ", Fundstelle" : ""}). Zähle sie nicht auf: Gesamtzahl, kurze Zusammenfassung aus ueberblick, die aussagekräftigsten Briefe.`,
+              ueberblick: overview(idx),
+            }
+          : {}),
         offset: off,
-        briefe: idx.slice(off, off + cap).map((i) => compact(records[i])),
+        ...(spread ? { seite: `Auswahl: ${cap} der ${idx.length} Briefe, gleichmäßig über den Zeitraum verteilt; mit offset blätterst du chronologisch.` } : {}),
+        briefe: page.map((i) => ({ ...compact(records[i]), ...(where ? { fundstelle: fundstelle(where.get(i)) } : {}) })),
       };
+      if (full_list === true && idx.length) {
+        const d = describeFilter(f);
+        out[FULL_LIST] = fullList({
+          key: `filter:${JSON.stringify(Object.entries(f).sort(([a], [b]) => a.localeCompare(b)))}`,
+          kind: "filter",
+          title: term ? `Alle ${de(idx.length)} Briefe, die „${term}“ nennen` : `Alle ${de(idx.length)} Briefe`,
+          note: term
+            ? ["im Regest oder in einem Schlagwort der Editoren, ohne Synonyme", d.replace(/^nennt „[^“]*“(, )?/, "")].filter(Boolean).join("; ")
+            : d,
+          rows: idx.map((i) => ({ i, src: where ? fundstelle(where.get(i)) : undefined })),
+          // Shown by the page as "verwandt, nicht in der Liste": the subjects
+          // that match only through the thesaurus' synonym ring.
+          related: (out.begriff?.verwandt_nicht_in_liste || []).map((v) => ({ subject: v.schlagwort, variant: v.variante, letters: v.briefe })),
+        });
+      }
+      return out;
     },
 
     async count_by({ by, subject_group, filter, top }) {
@@ -620,6 +817,10 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     const messages = [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: question }];
     const trace = [];
     const seenIds = new Set();
+    // Complete result sets a tool was asked to show (full_list), one per
+    // distinct query: paging through the same filter adds no second list.
+    const lists = [];
+    const listKeys = new Set();
     // Text the model emits in the same message as a tool call. DeepSeek
     // sometimes writes section 1 of the answer, calls tools for section 2,
     // and then returns only section 2 as the final message — so substantial
@@ -763,6 +964,11 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
           const before = seenIds.size;
           collectIds(result, seenIds);
           const ids = [...seenIds].slice(before);
+          const full = result?.[FULL_LIST];
+          if (full && !listKeys.has(full.key)) {
+            listKeys.add(full.key);
+            lists.push(full.list);
+          }
           let content = JSON.stringify(result);
           if (content.length > TOOL_RESULT_MAX_CHARS) {
             content = content.slice(0, TOOL_RESULT_MAX_CHARS) + ` …" (Ergebnis gekürzt; mit limit/offset oder engerem Filter erneut abfragen)`;
@@ -841,7 +1047,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     // after the 2026-09-04 demo nobody could reconstruct what had been asked.
     log({ at: new Date().toISOString(), id, question, steps, usage, citationRetry, ...(aborted ? { aborted } : {}), cited, trace, answer });
 
-    return { id, answer, aborted, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources };
+    return { id, answer, aborted, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources, lists };
   }
 
   return { run, tools, TOOLS, jobs: classifier.jobs };
@@ -853,7 +1059,11 @@ function summarize(name, result) {
     case "search_letters":
       return `${result.treffer_gesamt} Treffer` + (result.erkannte_schlagworte?.length ? `, Schlagworte: ${result.erkannte_schlagworte.slice(0, 3).join(", ")}` : "");
     case "filter_letters":
-      return `${result.gesamt} Briefe` + (result.offset ? ` (ab Treffer ${result.offset + 1})` : "");
+      return (
+        `${result.gesamt} Briefe` +
+        (result.begriff ? ` (${result.begriff.im_regest} im Regest, ${result.begriff.nur_in_schlagworten} nur in Schlagworten)` : "") +
+        (result.offset ? ` (ab Treffer ${result.offset + 1})` : "")
+      );
     case "count_by":
       return `${result.briefe_im_filter} Briefe im Filter, ${result.briefe_mit_wert} mit Wert, ${result.verschiedene_werte} Werte; Top: ` + (result.gruppen || []).slice(0, 3).map((g) => `${g.wert} (${g.briefe})`).join(", ");
     case "list_values":
@@ -886,6 +1096,7 @@ function describeFilter(f) {
   if (!f || typeof f !== "object") return "";
   const q = (v) => `„${String(v)}“`;
   const parts = [];
+  if (f.mentions) parts.push(`nennt ${q(f.mentions)}`);
   if (f.sender) parts.push(`von ${q(f.sender)}`);
   if (f.recipient) parts.push(`an ${q(f.recipient)}`);
   if (f.correspondent) parts.push(`mit ${q(f.correspondent)}`);

@@ -7,8 +7,10 @@
 // text/event-stream; every event is one `data: {json}` line with a `type`:
 // the run's own events (start, model, step, delta, reset, wait — see run()
 // in agent.js), then exactly one of
-//   {type:"done", answer, sources, agent}   agent = the /api/agent "agent" object
+//   {type:"done", answer, sources, lists, agent}   agent = the /api/agent "agent" object
 //   {type:"error", error}
+// lists: the complete result sets the model asked to show (full_list), each
+// {kind: "filter"|"search", title, note, total, truncated, letters}.
 // Streamed text is provisional; the answer in "done" is the one that counts
 // (it differs when the citation guard rewrote the answer).
 //
@@ -52,6 +54,7 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
           type: "done",
           answer: out.answer,
           sources: out.sources,
+          lists: out.lists,
           agent: {
             id: out.id,
             steps: out.steps,

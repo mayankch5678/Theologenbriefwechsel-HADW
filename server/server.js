@@ -1354,6 +1354,7 @@ app.post("/api/agent", async (req, res) => {
         jobs: agent.jobs(),
       },
       sources: out.sources,
+      lists: out.lists,
     });
   } catch (err) {
     const cause = err?.cause?.cause?.code || err?.cause?.code || err?.status || err?.message;

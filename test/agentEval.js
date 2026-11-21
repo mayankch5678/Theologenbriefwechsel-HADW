@@ -7,6 +7,12 @@
 //
 //   goldFixture   cited ids must lie inside the fixture's offen list
 //                 (citation precision); recall of the gold set is reported
+//   listGold      a generated content question (gen_inhalt_*): the answer
+//                 must come with a complete list (full_list) that holds every
+//                 letter of its regest gold; list precision is reported (the
+//                 list also holds letters the editors tagged with the term)
+//   mustNotQuery  strings no tool argument may contain (a synonym the agent
+//                 must not search for, e.g. Podagra for Gicht)
 //   mustCite      ids that must appear in the answer
 //   mustMention   strings that must appear in the answer (a count, a name)
 //   mustNotMention strings that must not appear ("keine Informationen" …)
@@ -128,6 +134,23 @@ const QUESTIONS = [
     expectTools: ["count_by", "filter_letters"],
   },
   {
+    // The term is taken literally and the visitor gets the complete list
+    // (2026-11: the agent had widened Gicht to Podagra and named only part).
+    id: "a_gicht_liste",
+    text: "Welche Briefe erwähnen Gicht?",
+    expectTools: ["filter_letters"],
+    listGold: "gen_inhalt_gicht",
+    mustNotQuery: ["podagra"],
+    maxSteps: 3,
+  },
+  {
+    id: "a_komet_liste",
+    text: "Welche Briefe erwähnen den Kometen?",
+    expectTools: ["filter_letters"],
+    listGold: "gen_inhalt_komet",
+    maxSteps: 3,
+  },
+  {
     id: "a_lookup_18494",
     text: "Fasse den Brief 18494 zusammen.",
     expectTools: ["read_letter"],
@@ -155,6 +178,13 @@ async function loadFixtures() {
     } catch {
       /* fixture missing — goldFixture checks are skipped */
     }
+  }
+  // Content questions (regest gold: the regest text contains the term).
+  try {
+    const gen = JSON.parse(await readFile(path.join(FIXTURES_DIR, "generated_questions.json"), "utf8"));
+    for (const q of gen.questions) if (q.template === "inhalt") out[q.id] = { offen: q.offen, intern: q.intern };
+  } catch {
+    /* no generated questions — listGold checks are skipped */
   }
   return out;
 }
@@ -229,6 +259,8 @@ async function main() {
     // hard assertions
     for (const s of data.sources || []) if (s.sichtbar === "intern") hard.push(`${q.id}: intern source ${s.id}`);
     for (const id of mentioned) if (internAll.has(id)) hard.push(`${q.id}: intern id ${id} in answer`);
+    const listIds = [...new Set((data.lists || []).flatMap((l) => (l.letters || []).map((x) => String(x.id))))];
+    for (const id of listIds) if (internAll.has(id)) hard.push(`${q.id}: intern id ${id} in a full list`);
     const seen = new Set((data.sources || []).map((s) => String(s.id)));
     const invented = mentioned.filter((id) => !seen.has(id) && !(q.mustNotCite || []).includes(id));
     if (invented.length) hard.push(`${q.id}: ids not from any tool result: ${invented.join(", ")}`);
@@ -246,6 +278,21 @@ async function main() {
     for (const id of q.mustNotCite || []) if (cited.includes(id)) fails.push(`cites ${id}`);
     if (q.minCited && cited.length < q.minCited) fails.push(`cites ${cited.length} < ${q.minCited}`);
     if (q.maxCited !== undefined && cited.length > q.maxCited) fails.push(`cites ${cited.length} > ${q.maxCited}`);
+    for (const s of q.mustNotQuery || []) {
+      const used = (a.trace || []).filter((t) => JSON.stringify(t.args || {}).toLowerCase().includes(s.toLowerCase()));
+      if (used.length) fails.push(`searched for "${s}" (${used.map((t) => t.tool).join(", ")})`);
+    }
+    let listPrecision, listRecall;
+    if (q.listGold && fixtures[q.listGold]) {
+      const gold = new Set(fixtures[q.listGold].offen);
+      if (!listIds.length) fails.push("no full list");
+      else {
+        const inGold = listIds.filter((id) => gold.has(id)).length;
+        listPrecision = inGold / listIds.length;
+        listRecall = gold.size ? inGold / gold.size : 0;
+        if (listRecall < 1) fails.push(`full list holds ${inGold} of ${gold.size} gold letters`);
+      }
+    }
     let precision, recall;
     if (q.goldFixture && fixtures[q.goldFixture]) {
       const gold = new Set(fixtures[q.goldFixture].offen);
@@ -255,16 +302,19 @@ async function main() {
       if (cited.length && precision < 0.9) fails.push(`citation precision ${(precision * 100).toFixed(0)}%`);
     }
 
-    const row = { id: q.id, ms, steps: a.steps, tools, cited: cited.length, citationRetry: a.citationRetry, usage: a.usage, precision, recall, fails };
+    const lists = (data.lists || []).map((l) => ({ kind: l.kind, title: l.title, total: l.total }));
+    const row = { id: q.id, ms, steps: a.steps, tools, cited: cited.length, citationRetry: a.citationRetry, usage: a.usage, precision, recall, lists, listPrecision, listRecall, fails };
     rows.push(row);
     const mark = fails.length ? "✗" : "✓";
     console.log(
       `${mark} ${q.id.padEnd(26)} ${String(a.steps).padStart(2)} steps ${String(Math.round(ms / 1000)).padStart(3)} s  cited ${String(cited.length).padStart(3)}` +
         (precision !== undefined ? `  P=${(precision * 100).toFixed(0)}% R=${(recall * 100).toFixed(0)}%` : "") +
+        (listRecall !== undefined ? `  list ${listIds.length}: P=${(listPrecision * 100).toFixed(0)}% R=${(listRecall * 100).toFixed(0)}%` : "") +
         (fails.length ? `  — ${fails.join("; ")}` : "")
     );
     review.push(
       `\n---\n\n## ${q.id}\n\n**Frage:** ${q.text}\n\n**Lauf:** ${a.steps} Schritte, ${Math.round(ms / 1000)} s, ${cited.length} zitierte Briefe` +
+        (lists.length ? `, vollständige Listen: ${lists.map((l) => `${l.title} (${l.total})`).join("; ")}` : "") +
         (fails.length ? `, Prüfungen: ${fails.join("; ")}` : ", Prüfungen bestanden") +
         `\n\n**Werkzeuge:**\n${(a.trace || []).map((t) => `- \`${t.tool}(${JSON.stringify(t.args)})\` → ${t.summary}`).join("\n")}\n\n**Antwort:**\n\n${data.answer.split("\n").map((l) => "> " + l).join("\n")}\n`
     );
