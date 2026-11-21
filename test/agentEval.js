@@ -13,6 +13,8 @@
 //                 list also holds letters the editors tagged with the term)
 //   mustNotQuery  strings no tool argument may contain (a synonym the agent
 //                 must not search for, e.g. Podagra for Gicht)
+//   listTotal     a complete list of exactly this many letters must come with
+//                 the answer; listMustContain: ids it must hold
 //   mustCite      ids that must appear in the answer
 //   mustMention   strings that must appear in the answer (a count, a name)
 //   mustNotMention strings that must not appear ("keine Informationen" …)
@@ -62,8 +64,10 @@ const QUESTIONS = [
     text: "Suche Briefe, die von Frauen geschrieben wurden",
     expectTools: ["filter_letters"],
     mustMention: ["136"],
-    mustCite: ["14022", "40335"], // Katharina Zell — first page, chronological
-    minCited: 20,
+    // All 136 in the complete list under the answer, Katharina Zell's two
+    // first (the text names a selection; before the list it had to name 20).
+    listTotal: 136,
+    listMustContain: ["14022", "40335"],
     maxSteps: 3,
   },
   {
@@ -282,6 +286,10 @@ async function main() {
       const used = (a.trace || []).filter((t) => JSON.stringify(t.args || {}).toLowerCase().includes(s.toLowerCase()));
       if (used.length) fails.push(`searched for "${s}" (${used.map((t) => t.tool).join(", ")})`);
     }
+    if (q.listTotal !== undefined && !(data.lists || []).some((l) => l.total === q.listTotal)) {
+      fails.push(`no complete list of ${q.listTotal} (lists: ${(data.lists || []).map((l) => l.total).join(", ") || "none"})`);
+    }
+    for (const id of q.listMustContain || []) if (!listIds.includes(id)) fails.push(`full list lacks ${id}`);
     let listPrecision, listRecall;
     if (q.listGold && fixtures[q.listGold]) {
       const gold = new Set(fixtures[q.listGold].offen);
