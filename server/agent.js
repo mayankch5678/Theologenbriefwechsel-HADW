@@ -668,14 +668,26 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
 
     // ctx.editor: a logged-in THBW editor (server/editor.js) may start new
     // archive-wide runs; for guests CLASSIFY_PUBLIC_MAX applies (classify.js).
+    // Once a call in this answer met a running background job, further calls
+    // learn nothing new before the answer: Qwen polled eight times in one
+    // editor run (2026-11-21), spending the step limit and 2.5 minutes.
     async classify_letters({ criterion, labels, filter, group_by, min_letters, sort_by }, ctx = {}) {
+      if (ctx.runningJob) {
+        const { status, kriterium, briefe_im_umfang, klassifiziert, gruppen_gesamt } = ctx.runningJob;
+        return {
+          status, kriterium, briefe_im_umfang, klassifiziert, gruppen_gesamt,
+          hinweis: "Der Hintergrundauftrag aus deinem vorigen Aufruf läuft weiter; ein weiterer Aufruf liefert in dieser Antwort nichts Neues. Rufe keine Werkzeuge mehr auf und antworte jetzt mit dem Zwischenstand aus dem vorigen Ergebnis.",
+        };
+      }
       await Promise.all([loadPlaces(), loadRegestIssues()]);
       const indices = filtered(filter || {});
       if (!indices.length) return { error: "Der Filter trifft keinen Brief." };
-      return classifier.classify({
+      const out = await classifier.classify({
         criterion, labels, indices, group_by: group_by || "sender", min_letters: clampInt(min_letters, 5, 1000), sort_by,
         ...(ctx.editor ? { maxNew: Infinity } : {}),
       });
+      if (out.status === "laeuft") ctx.runningJob = out;
+      return out;
     },
 
     async regest_issues({ art, limit, offset }) {

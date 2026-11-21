@@ -46,6 +46,10 @@ export const CLASSIFY_PUBLIC_MAX = (() => {
 // answers, with the letters it lacks stated (e.g. letters added by the last
 // data refresh that scripts/topUpClassify.js has not read yet).
 const PARTIAL_MIN = 0.9;
+// A time estimate from the first few batches is off by an order of magnitude
+// ("3013 min" after 11 letters while the agent shared the Netways quota), so
+// none is given before this many letters are done.
+const ESTIMATE_AFTER = 200;
 // DeepSeek throttles per account by REQUESTS, not tokens: the first ~50 calls
 // answer in ~1.7 s, sustained load queues every call for 30–60 s whatever the
 // concurrency (measured 2026-09-11: 1 req/s with 40 in flight). A request
@@ -427,7 +431,7 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
       klassifiziert: agg.classified,
       ausstehend: remaining,
       ...(status === "laeuft"
-        ? { hinweis: `Hintergrundauftrag läuft (${job.done}/${job.total}${rate ? `, ~${Math.max(1, Math.round(remaining / rate / 60))} min`: ""}). Die Zahlen unten sind ein ZWISCHENSTAND über ${agg.classified} Briefe — das in der Antwort sagen; dieselbe Frage später erneut stellen liefert das vollständige Ergebnis.` }
+        ? { hinweis: `Hintergrundauftrag läuft (${job.done}/${job.total}${rate && job.done >= ESTIMATE_AFTER ? `, ~${Math.max(1, Math.round(remaining / rate / 60))} min`: ""}). Die Zahlen unten sind ein ZWISCHENSTAND über ${agg.classified} Briefe — das in der Antwort sagen; dieselbe Frage später erneut stellen liefert das vollständige Ergebnis. classify_letters in dieser Antwort nicht noch einmal aufrufen (das liefert nichts Neues), sondern jetzt antworten.` }
         : status === "teilweise"
           ? { hinweis: `Ergebnis aus dem Cache über ${agg.classified} von ${scope.length} Briefen mit Regest; ${remaining} neuere oder geänderte Regesten sind in der öffentlichen Version noch nicht ausgewertet. In der Antwort sagen, dass die Zahlen ${agg.classified} Briefe umfassen. Labels beruhen ausschließlich auf dem Regest-Wortlaut.` }
           : { hinweis: "Labels beruhen ausschließlich auf dem Regest-Wortlaut; jedes Label ist mit einem Zitat belegt. Anteile beziehen sich auf die bestimmbaren Briefe der Gruppe." }),

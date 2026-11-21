@@ -1446,7 +1446,7 @@ function renderJobs(jobs) {
     const text = el('div', 'job-text');
     const crit = `„${j.criterion.length > 70 ? j.criterion.slice(0, 69) + ' …' : j.criterion}“`;
     if (!j.finished) {
-      const left = j.rate ? ` · noch etwa ${Math.max(1, Math.round((j.total - j.done) / j.rate / 60))} min` : '';
+      const left = j.rate && j.done >= 200 ? ` · noch etwa ${Math.max(1, Math.round((j.total - j.done) / j.rate / 60))} min` : '';
       text.textContent = `Hintergrundauftrag liest Regesten: ${crit} · ${nf.format(j.done)} von ${nf.format(j.total)} Briefen${left}`;
       const bar = el('span', 'bar');
       const fill = el('span');
