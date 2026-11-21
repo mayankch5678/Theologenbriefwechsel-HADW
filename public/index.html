@@ -329,8 +329,9 @@
   .fl-rows li:first-child { border-top: 0; }
   .fl-rows a { font-weight: 600; text-decoration: none; white-space: nowrap; }
   .fl-date { color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .fl-who { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
-  .fl-src { grid-column: 3; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
+  .fl-main { min-width: 0; }
+  .fl-who { display: block; overflow-wrap: anywhere; color: var(--ink); }
+  .fl-src { display: block; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
   .seen { margin-top: 10px; font-size: 0.86rem; }
   .seen > summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
   .seen ul { list-style: none; margin: 6px 0 0; padding: 0; columns: 2 280px; column-gap: 18px; }
@@ -447,7 +448,10 @@
     .composer-wrap { padding: 0 12px 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
     .featured { grid-template-columns: 1fr; }
     .fl-rows li { grid-template-columns: auto minmax(0, 1fr); }
-    .fl-who, .fl-src { grid-column: 1 / -1; }
+    .fl-main { grid-column: 1 / -1; }
+    /* the drawer carries the full "Angemeldet als …" line; the bar keeps the title readable */
+    .mode-pill { width: 28px; height: 28px; padding: 0; justify-content: center; }
+    .mode-pill .mode-label { display: none; }
     .empty { padding-top: 3vh; }
     .empty h2 { font-size: 1.3rem; }
     .q .bubble { max-width: 90%; }
@@ -486,7 +490,7 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <h1 id="convTitle">Neues Gespräch</h1>
-      <span class="mode-pill" id="modePill" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>Redaktionsmodus</span>
+      <span class="mode-pill" id="modePill" role="status" aria-label="Redaktionsmodus" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg><span class="mode-label">Redaktionsmodus</span></span>
       <a class="archive-link" href="https://thbw.hadw-bw.de/" target="_blank" rel="noopener" title="Datenbank der Theologenbriefwechsel in neuem Tab">
         <span class="label">Zum Archiv</span>
         <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
@@ -916,8 +920,12 @@ function buildLists(turn) {
         link.href = LETTER_URL + x.id;
         link.target = '_blank';
         link.rel = 'noopener';
-        li.append(link, el('span', 'fl-date', x.date || ''), el('span', 'fl-who', `${x.from || '?'} → ${x.to || '?'}`));
-        if (x.src) li.appendChild(el('span', 'fl-src', x.src));
+        const main = el('span', 'fl-main');
+        main.appendChild(el('span', 'fl-who', `${x.from || '?'} → ${x.to || '?'}`));
+        // Where the term was found, shown only where it is not the regest (the
+        // usual case, stated in the note above): "nur Schlagwort „Gicht“".
+        if (x.src && x.src !== 'Regest') main.appendChild(el('span', 'fl-src', l.kind === 'filter' ? `nur ${x.src}` : x.src));
+        li.append(link, el('span', 'fl-date', x.date || ''), main);
         ol.appendChild(li);
       }
       body.append(bar, ol);
