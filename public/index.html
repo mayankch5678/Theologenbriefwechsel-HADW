@@ -137,6 +137,11 @@
   .conv:focus-within .conv-del, .conv.active .conv-del { opacity: 1; }
   .side-foot { padding: 10px 18px 14px; font-size: 0.76rem; color: var(--muted); border-top: 1px solid var(--line); }
   .side-foot a { color: inherit; }
+  .session { margin-top: 6px; overflow-wrap: anywhere; }
+  .session .who { color: var(--ink-2); }
+  /* editor mode (logged in on the THBW site), visible at every width */
+  .mode-pill { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.78rem; font-weight: 600; white-space: nowrap; cursor: default; }
+  .mode-pill svg.i { width: 14px; height: 14px; }
 
   /* ---- main column ---- */
   .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -304,6 +309,29 @@
   .cc-who { font-size: 0.86rem; line-height: 1.35; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
   .cc-meta { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cites-more { margin-top: 8px; background: none; border: 0; padding: 4px 0; color: var(--accent); font-size: 0.86rem; font-weight: 600; }
+  /* complete result lists (full_list): collapsed, rows rendered on first open */
+  .lists { margin-top: 14px; display: grid; gap: 8px; }
+  .full-list { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+  .full-list > summary { list-style: none; display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; cursor: pointer; user-select: none; }
+  .full-list > summary::-webkit-details-marker { display: none; }
+  .full-list > summary .chev { flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; color: var(--muted); transition: transform 0.15s; }
+  .full-list > summary .chev svg.i { width: 16px; height: 16px; }
+  .full-list[open] > summary .chev { transform: rotate(90deg); }
+  .fl-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+  .fl-title { font-size: 0.9rem; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+  .fl-note { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
+  .fl-rel { flex-basis: 100%; }
+  .fl-body { border-top: 1px solid var(--line-soft); padding: 4px 12px 8px; }
+  .fl-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 2px 0 4px; font-size: 0.8rem; color: var(--muted); }
+  .fl-bar .act { margin-right: -8px; }
+  .fl-rows { list-style: none; margin: 0; padding: 0; max-height: min(60vh, 520px); overflow-y: auto; overscroll-behavior: contain; }
+  .fl-rows li { display: grid; grid-template-columns: 6.4em 10em minmax(0, 1fr); column-gap: 12px; padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: 0.86rem; line-height: 1.4; }
+  .fl-rows li:first-child { border-top: 0; }
+  .fl-rows a { font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .fl-date { color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .fl-main { min-width: 0; }
+  .fl-who { display: block; overflow-wrap: anywhere; color: var(--ink); }
+  .fl-src { display: block; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
   .seen { margin-top: 10px; font-size: 0.86rem; }
   .seen > summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
   .seen ul { list-style: none; margin: 6px 0 0; padding: 0; columns: 2 280px; column-gap: 18px; }
@@ -419,6 +447,11 @@
     .thread { padding: 18px 16px 32px; }
     .composer-wrap { padding: 0 12px 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
     .featured { grid-template-columns: 1fr; }
+    .fl-rows li { grid-template-columns: auto minmax(0, 1fr); }
+    .fl-main { grid-column: 1 / -1; }
+    /* the drawer carries the full "Angemeldet als …" line; the bar keeps the title readable */
+    .mode-pill { width: 28px; height: 28px; padding: 0; justify-content: center; }
+    .mode-pill .mode-label { display: none; }
     .empty { padding-top: 3vh; }
     .empty h2 { font-size: 1.3rem; }
     .q .bubble { max-width: 90%; }
@@ -447,7 +480,7 @@
     </button>
     <div class="side-label">Gespräche</div>
     <nav class="conv-list" id="convList"></nav>
-    <div class="side-foot" id="sideFoot">Gespräche werden nur in diesem Browser gespeichert.</div>
+    <div class="side-foot" id="sideFoot">Gespräche werden nur in diesem Browser gespeichert.<div class="session" id="session" hidden></div></div>
   </aside>
   <div class="scrim" id="scrim"></div>
 
@@ -457,6 +490,7 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <h1 id="convTitle">Neues Gespräch</h1>
+      <span class="mode-pill" id="modePill" role="status" aria-label="Redaktionsmodus" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg><span class="mode-label">Redaktionsmodus</span></span>
       <a class="archive-link" href="https://thbw.hadw-bw.de/" target="_blank" rel="noopener" title="Datenbank der Theologenbriefwechsel in neuem Tab">
         <span class="label">Zum Archiv</span>
         <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
@@ -494,6 +528,7 @@
 // under a sub-path (https://thbw.hadw-bw.de/chat/).
 
 const LETTER_URL = 'https://thbw.hadw-bw.de/brief/';
+const LOGIN_URL = '/login';       // the THBW website's login page (same origin as /chat/)
 const HISTORY_TURNS = 3;          // question/answer pairs sent for follow-ups, as before
 const HISTORY_CHARS = 2000;       // the server keeps 700 per entry (sanitizeHistory)
 const CARDS_SHOWN = 8;            // cited-letter cards before "show all"
@@ -553,6 +588,20 @@ const store = {
 };
 const isQuota = (err) => err && (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014);
 
+// Editor mode. The THBW website on the same origin keeps its login token in
+// localStorage ("token", expiry "exp_maxTime" in seconds; its Login.js). The
+// page sends it as x-access-token; only the server decides whether it belongs
+// to an editor. Logging out on the website removes it, which ends editor
+// mode here too (other tabs hear it through the storage event).
+function thbwToken() {
+  try {
+    const token = localStorage.getItem('token');
+    const exp = Number(localStorage.getItem('exp_maxTime'));
+    return token && !(exp && exp * 1000 <= Date.now()) ? token : null;
+  } catch { return null; }
+}
+const authHeaders = () => { const t = thbwToken(); return t ? { 'x-access-token': t } : {}; };
+
 const memory = new Map(); // id -> conversation (the source of truth while the page runs)
 let index = [];           // [{id, title, updated}], newest first
 
@@ -569,7 +618,8 @@ function getConv(id) {
   const c = store.get(keyConv(id));
   if (!validConv(c)) return null;
   for (const t of c.turns) {
-    for (const k of ['steps', 'cited', 'seen']) if (!Array.isArray(t[k])) t[k] = [];
+    for (const k of ['steps', 'cited', 'seen', 'lists']) if (!Array.isArray(t[k])) t[k] = [];
+    t.lists = t.lists.filter((l) => l && typeof l.title === 'string' && Array.isArray(l.letters));
     if (typeof t.text !== 'string') t.text = '';
     if (!['done', 'stopped', 'error', 'running'].includes(t.status)) t.status = 'done';
     // A turn that was still running when the page closed lost its stream.
@@ -804,8 +854,9 @@ function buildTurn(turn, convIndex) {
       stepsMeta.textContent = `${toolCount(turn.steps.length)} · ${fmtSecs(turn.ms || 0)}`;
       if (!userToggled) stepsBox.open = false;
     } else if (stepsBox) { stepsBox.remove(); stepsBox = null; }
-    a.querySelectorAll('.cites, .actions, .err-box').forEach((n) => n.remove());
+    a.querySelectorAll('.lists, .cites, .actions, .err-box').forEach((n) => n.remove());
     if (turn.status === 'error') a.appendChild(el('div', 'err-box', turn.error || 'Unbekannter Fehler.'));
+    if (turn.lists.length) a.appendChild(buildLists(turn));
     if (turn.cited.length || turn.seen.length) a.appendChild(buildCites(turn));
     a.appendChild(buildActions(turn, view));
   };
@@ -817,6 +868,72 @@ function buildTurn(turn, convIndex) {
   a.addEventListener('mouseleave', () => a.querySelectorAll('.cite-card.hl').forEach((c) => c.classList.remove('hl')));
   if (turn.status !== 'running') view.final();
   return view;
+}
+
+// Complete result sets of the tools the agent asked to show (full_list): every
+// letter the tool found, not only those the answer names. Rows are built when
+// a list is first opened, so a conversation with long lists stays light.
+function buildLists(turn) {
+  const box = el('div', 'lists');
+  for (const l of turn.lists) {
+    const det = el('details', 'full-list');
+    det.dataset.kind = l.kind || 'filter';
+    const sum = el('summary');
+    sum.innerHTML = `<span class="chev">${icon('chev')}</span>`;
+    const head = el('span', 'fl-head');
+    head.appendChild(el('span', 'fl-title', l.title));
+    if (l.note) head.appendChild(el('span', 'fl-note', l.note));
+    // Subjects that only match through the editors' synonym ring: named, never listed or counted.
+    if (l.related && l.related.length) {
+      head.appendChild(el('span', 'fl-note fl-rel', 'Verwandt, nicht in der Liste: ' + l.related.map((r) =>
+        `${r.subject ? `Schlagwort „${r.subject}“ (Variante „${r.variant}“)` : `Variante „${r.variant}“`}: ${nf.format(r.letters)} ${r.letters === 1 ? 'Brief' : 'Briefe'}`).join('; ')));
+    }
+    sum.appendChild(head);
+    det.appendChild(sum);
+    det.addEventListener('toggle', () => {
+      if (!det.open || det.querySelector('.fl-body')) return;
+      const body = el('div', 'fl-body');
+      const bar = el('div', 'fl-bar');
+      const order = l.kind === 'search' ? 'nach Relevanz' : 'nach Datum';
+      bar.appendChild(el('span', null, l.truncated
+        ? `Gezeigt: die ersten ${nf.format(l.letters.length)} von ${nf.format(l.total)} Briefen, ${order}`
+        : `${nf.format(l.letters.length)} ${l.letters.length === 1 ? 'Brief' : 'Briefe'}, ${order}`));
+      const copy = el('button', 'act');
+      copy.type = 'button';
+      copy.innerHTML = `${icon('copy')}<span>Liste kopieren</span>`;
+      copy.addEventListener('click', async () => {
+        const rows = [['Brief', 'Datum', 'Absender', 'Empfänger', 'Fundstelle', 'URL'],
+          ...l.letters.map((x) => [x.id, x.date, x.from, x.to, x.src || '', LETTER_URL + x.id])];
+        try {
+          await navigator.clipboard.writeText(rows.map((r) => r.map((c) => String(c || '').replace(/[\t\n]+/g, ' ')).join('\t')).join('\n'));
+          copy.lastChild.textContent = 'Kopiert';
+        } catch {
+          copy.lastChild.textContent = 'Kopieren nicht möglich';
+        }
+        setTimeout(() => { copy.lastChild.textContent = 'Liste kopieren'; }, 1600);
+      });
+      bar.appendChild(copy);
+      const ol = el('ol', 'fl-rows');
+      for (const x of l.letters) {
+        const li = el('li');
+        const link = el('a', null, `Brief ${x.id}`);
+        link.href = LETTER_URL + x.id;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        const main = el('span', 'fl-main');
+        main.appendChild(el('span', 'fl-who', `${x.from || '?'} → ${x.to || '?'}`));
+        // Where the term was found, shown only where it is not the regest (the
+        // usual case, stated in the note above): "nur Schlagwort „Gicht“".
+        if (x.src && x.src !== 'Regest') main.appendChild(el('span', 'fl-src', l.kind === 'filter' ? `nur ${x.src}` : x.src));
+        li.append(link, el('span', 'fl-date', x.date || ''), main);
+        ol.appendChild(li);
+      }
+      body.append(bar, ol);
+      det.appendChild(body);
+    });
+    box.appendChild(det);
+  }
+  return box;
 }
 
 function buildCites(turn) {
@@ -1152,7 +1269,7 @@ function ask(question) {
   if (!conv) conv = newConversation();
   if (!memory.has(conv.id)) memory.set(conv.id, conv);
   if (!conv.title) conv.title = question.replace(/\s+/g, ' ').slice(0, 120);
-  const turn = { q: question, at: new Date().toISOString(), status: 'running', text: '', steps: [], cited: [], seen: [], retry: false, ms: 0 };
+  const turn = { q: question, at: new Date().toISOString(), status: 'running', text: '', steps: [], cited: [], seen: [], lists: [], retry: false, ms: 0 };
   conv.turns.push(turn);
   persist(conv);
   if (thread.querySelector('.empty')) thread.replaceChildren();
@@ -1219,12 +1336,20 @@ async function runTurn(c, turn, view) {
   let finished = false;
   view.thinking('Plane die Recherche …');
   try {
-    const res = await fetch('api/agent/stream', {
+    const send = () => fetch('api/agent/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)) }),
       signal: controller.signal,
     });
+    let res = await send();
+    // A browser's first question (or the first after a server restart) gets
+    // the device cookie with a 403 device_required; the question goes again
+    // once with it. A second refusal (cookies blocked) is shown as it is.
+    if (res.status === 403) {
+      const body = await res.clone().json().catch(() => ({}));
+      if (body.code === 'device_required') res = await send();
+    }
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
       try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
@@ -1280,6 +1405,7 @@ async function runTurn(c, turn, view) {
     if (conv === c) view.final();
     renderSidebar();
     $('live').textContent = turn.status === 'done' ? 'Antwort fertig.' : turn.status === 'stopped' ? 'Antwort abgebrochen.' : 'Fehler bei der Antwort.';
+    if (thbwToken() || session.editor) checkSession(); // a token may have expired during a long run
   }
 }
 
@@ -1299,6 +1425,15 @@ function finalTurn(e, ms) {
     steps: (agent.trace || []).map((t) => ({ tool: t.tool, label: t.label || t.tool, summary: t.summary, ms: t.ms, error: /^Fehler/.test(t.summary || ''), call: callText(t) })),
     cited: sources.filter((s) => s.cited).map(compactSource),
     seen: sources.filter((s) => !s.cited).map(compactSource).map(({ regest, ...rest }) => rest),
+    lists: (Array.isArray(e.lists) ? e.lists : []).filter((l) => l && Array.isArray(l.letters)).map((l) => ({
+      kind: l.kind === 'search' ? 'search' : 'filter',
+      title: String(l.title || `${l.total} Briefe`),
+      note: l.note ? String(l.note) : '',
+      total: Number(l.total) || l.letters.length,
+      truncated: Boolean(l.truncated),
+      letters: l.letters.map((x) => ({ id: String(x.id), date: x.date || '', from: x.from || '', to: x.to || '', ...(x.src ? { src: String(x.src) } : {}) })),
+      related: (Array.isArray(l.related) ? l.related : []).filter((r) => r && r.variant).map((r) => ({ subject: r.subject ? String(r.subject) : '', variant: String(r.variant), letters: Number(r.letters) || 0 })),
+    })),
   };
 }
 
@@ -1319,7 +1454,7 @@ function renderJobs(jobs) {
     const text = el('div', 'job-text');
     const crit = `„${j.criterion.length > 70 ? j.criterion.slice(0, 69) + ' …' : j.criterion}“`;
     if (!j.finished) {
-      const left = j.rate ? ` · noch etwa ${Math.max(1, Math.round((j.total - j.done) / j.rate / 60))} min` : '';
+      const left = j.rate && j.done >= 200 ? ` · noch etwa ${Math.max(1, Math.round((j.total - j.done) / j.rate / 60))} min` : '';
       text.textContent = `Hintergrundauftrag liest Regesten: ${crit} · ${nf.format(j.done)} von ${nf.format(j.total)} Briefen${left}`;
       const bar = el('span', 'bar');
       const fill = el('span');
@@ -1354,6 +1489,46 @@ async function pollJobs() {
 }
 
 // ---------------------------------------------------------------------------
+// Editor mode on screen: a pill in the top bar and a line in the sidebar for
+// an editor; for a guest, where editor mode exists, a discreet login link.
+let session = { editorMode: false, editor: null, loggedIn: false };
+function renderSession() {
+  const box = $('session');
+  const pill = $('modePill');
+  box.replaceChildren();
+  pill.hidden = !session.editor;
+  if (session.editor) {
+    pill.title = `Angemeldet als ${session.editor.name} auf der THBW-Seite: archivweite Auswertungen erlaubt, kein Fragenlimit.`;
+    box.appendChild(el('span', 'who', `Angemeldet als ${session.editor.name} · Redaktionsmodus`));
+  } else if (session.editorMode && !session.loggedIn) {
+    const a = el('a', null, 'Für Redaktion: auf der THBW-Seite anmelden');
+    a.href = LOGIN_URL;
+    box.appendChild(a);
+  }
+  box.hidden = !box.childNodes.length;
+}
+async function checkSession() {
+  if (!thbwToken() && (session.editor || session.loggedIn)) {
+    session = { ...session, editor: null, loggedIn: false }; // logged out: drop the mode at once
+    renderSession();
+  }
+  try {
+    const res = await fetch('api/session', { headers: authHeaders(), cache: 'no-store' });
+    if (!res.ok) return;
+    const s = await res.json();
+    session = {
+      editorMode: Boolean(s.editorMode),
+      editor: s.editor && typeof s.editor.name === 'string' ? { name: s.editor.name, role: String(s.editor.role || '') } : null,
+      loggedIn: Boolean(s.loggedIn),
+    };
+    renderSession();
+  } catch { /* keep the last state; the server decides per request anyway */ }
+}
+window.addEventListener('storage', (e) => { if (e.key === 'token' || e.key === null) checkSession(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) checkSession(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkSession(); });
+
+// ---------------------------------------------------------------------------
 // Start: example questions, provider note, stored conversations.
 const PROVIDERS = { deepseek: 'DeepSeek', zhipu: 'Zhipu', netways: 'Netways Managed AI', 'netways-gptoss': 'Netways Managed AI' };
 async function init() {
@@ -1363,6 +1538,7 @@ async function init() {
   showConversation(c);
   updateSend();
   if (!coarse) input.focus();
+  checkSession();
   try {
     const res = await fetch('api/questions');
     if (res.ok) {
