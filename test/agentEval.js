@@ -7,7 +7,7 @@
 //
 //   goldFixture   cited ids must lie inside the fixture's offen list
 //                 (citation precision); recall of the gold set is reported
-//   listGold      a generated content question (gen_inhalt_*): the answer
+//   listGold      a gold fixture (gen_inhalt_* or a named one): the answer
 //                 must come with a complete list (full_list) that holds every
 //                 letter of its regest gold; list precision is reported (the
 //                 list also holds letters the editors tagged with the term)
@@ -123,7 +123,9 @@ const QUESTIONS = [
     id: "a_heidelberg",
     text: "Welche Briefe erwähnen den Heidelberger Katechismus?",
     goldFixture: "heidelberg_katechismus",
-    minCited: 15,
+    // The text names a selection; the complete list must hold every tagged
+    // letter (before complete lists: at least 15 named in the text).
+    listGold: "heidelberg_katechismus",
   },
   {
     id: "a_olevian_bullinger",
