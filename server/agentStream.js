@@ -65,7 +65,7 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
             seenCount: out.seenCount,
             usage: out.usage,
             ms: Date.now() - started,
-            jobs: agent.jobs(),
+            jobs: req.editor ? agent.jobs() : [],
           },
         });
       }

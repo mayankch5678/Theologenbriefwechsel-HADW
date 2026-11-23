@@ -1483,7 +1483,7 @@ function renderJobs(jobs) {
 }
 async function pollJobs() {
   try {
-    const r = await fetch('api/agent/jobs');
+    const r = await fetch('api/agent/jobs', { headers: authHeaders() });
     if (r.ok) renderJobs((await r.json()).jobs);
   } catch { /* keep the last state on screen, try again on the next tick */ }
 }

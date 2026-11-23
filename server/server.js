@@ -1364,7 +1364,7 @@ app.post("/api/agent", async (req, res) => {
         seenCount: out.seenCount,
         usage: out.usage,
         ms: Date.now() - started,
-        jobs: agent.jobs(),
+        jobs: req.editor ? agent.jobs() : [],
       },
       sources: out.sources,
       lists: out.lists,
@@ -1382,8 +1382,10 @@ app.post("/api/agent", async (req, res) => {
 app.post("/api/agent/stream", streamAgent({ getAgent: () => agent, sanitizeHistory }));
 
 // Background classification jobs (classify_letters over a large scope).
+// Archive-wide jobs are started by editors only, so only editors see them:
+// a guest has no use for another person's criterion and progress.
 app.get("/api/agent/jobs", (req, res) => {
-  res.json({ jobs: agent ? agent.jobs() : [] });
+  res.json({ jobs: agent && req.editor ? agent.jobs() : [] });
 });
 
 // For monitoring: answers only once the indexes are loaded (the server
