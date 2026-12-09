@@ -42,6 +42,14 @@ const TOOL_RESULT_MAX_CHARS = 32000; // hard cap per tool message
 // list_values calls at once and used up the step limit without an answer
 // (agent eval, 2026-12-09); the rest are answered with a short refusal.
 const CALLS_PER_STEP = Number(process.env.AGENT_CALLS_PER_STEP || 8);
+// An answer written without any tool call that states a count of letters or
+// names a tool is sent back to the tools (run()); greetings and off-topic
+// questions still get an answer without one (a year range such as
+// 1550–1620 in a greeting is no claim).
+const TOOL_NAMES = /\b(search_letters|filter_letters|count_by|list_values|classify_letters|regest_issues|read_letter)\b/;
+// A count of letters stated without a tool ("in **10 Briefen**").
+const COUNT_CLAIM = /\d[\d.,]*\**\s*(Briefe|Briefen|Brief|Treffer|Mal|Nennungen|Regesten|Absender)\b/i;
+const looksSourced = (text) => COUNT_CLAIM.test(text) || TOOL_NAMES.test(text);
 const REGEST_SNIPPET = 260;
 const VOLLTEXT_MAX = 8000;
 const PAGE_MAX = 50;
@@ -978,20 +986,22 @@ export async function createAgent({ records, indices, scope = "public", mask = (
         // After an ungrounded answer (below) the next call must use a tool.
         const msg = await modelCall(exhausted ? "none" : ctx.groundedRetry && steps === 0 ? "required" : "auto");
         // An answer written without any tool call that names letter numbers
-        // goes back into the loop once, before the citation guard: with a
-        // conversation history, Qwen (3.8 and 4) summarised "Brief 15238"
-        // without calling a single tool and invented its content, and the
-        // guard's rewrite could not repair an answer that had no tool result
-        // at all (2026-12-09).
+        // or states numbers goes back into the loop once, and the next call
+        // must use a tool: with a conversation history, Qwen (3.8 and 4)
+        // summarised "Brief 15238" without calling a single tool and invented
+        // its content, and Qwen4 answered "Welche Bibelstelle … am
+        // häufigsten?" with a table from a count_by call it never made
+        // (2026-12-09). Forcing a tool on every first call instead made it
+        // start a classify run on "Hallo".
         if (!msg.tool_calls.length && !exhausted && steps === 0 && !ctx.groundedRetry) {
           const unseen = extractCitedIds(msg.content).filter((x) => !seenIds.has(x));
-          if (unseen.length) {
+          if (unseen.length || looksSourced(msg.content)) {
             ctx.groundedRetry = true;
-            console.log(`${tag} answer names ${unseen.join(", ")} without a tool result; asking for the tools first`);
+            console.log(`${tag} answer without a tool result states numbers${unseen.length ? ` (${unseen.join(", ")})` : ""}; asking for the tools first`);
             messages.push({ role: "assistant", content: msg.content });
             messages.push({
               role: "user",
-              content: `Du hast Brief-Nummern genannt (${unseen.join(", ")}), ohne sie mit einem Werkzeug nachzuschlagen. Prüfe sie jetzt mit den Werkzeugen (z.B. read_letter) und antworte erst dann, ausschließlich auf Grundlage der Werkzeugergebnisse. Erwähne diese Prüfung nicht.`,
+              content: `Du hast ${unseen.length ? `Brief-Nummern (${unseen.join(", ")})` : "Zahlen oder Ergebnisse"} genannt, ohne ein Werkzeug aufzurufen. Ermittle sie jetzt mit den Werkzeugen (z.B. read_letter, count_by) und antworte erst dann, ausschließlich auf Grundlage der Werkzeugergebnisse. Erwähne diese Prüfung nicht.`,
             });
             shown = "";
             emit({ type: "reset", text: "" });

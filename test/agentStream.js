@@ -23,11 +23,14 @@ const extractCitedIds = (a) => [...new Set([...a.matchAll(/Brief\s+(?:Nr\.?\s*)?
 // Each scripted reply is a list of deltas: strings are content, objects are tool calls.
 function fakeClient(script) {
   let n = 0;
+  const choices = [];
   return {
     calls: () => n,
+    choices,
     chat: {
       completions: {
         async create(body, { signal } = {}) {
+          choices.push(body.tool_choice);
           const reply = script[n++] || ["(no more script)"];
           if (reply instanceof Error) throw reply;
           return {
@@ -155,12 +158,24 @@ const long = "Erster Abschnitt der Antwort. ".repeat(10); // > 200 chars
   const { agent, client } = await agentWith([many, ["Antwort."]]);
   const out = await agent.run("Frage");
   check(out.trace.length === 8 && out.answer === "Antwort." && client.calls() === 2, `10: 12 calls in one message, ${out.trace.length} run, the rest refused`);
+  check(client.choices.join() === "auto,auto", `10: model calls may answer without a tool by default (${client.choices.join()})`);
 }
 {
   // 11. an answer naming a letter no tool returned goes back into the loop once: the tool runs, then the answer
   const { agent, client } = await agentWith([["Brief 18494 ist ein Brief über X."], [read], ["Laut Regest: Olevian dankt (Brief 18494)."]]);
   const out = await agent.run("Fasse den Brief 18494 zusammen.", [{ role: "user", content: "vorher" }, { role: "assistant", content: "Antwort" }]);
   check(out.trace.length === 1 && out.trace[0].tool === "read_letter" && /Olevian dankt/.test(out.answer) && !out.citationRetry && client.calls() === 3, "11: ungrounded letter number sends the model to the tools first");
+  check(client.choices.join() === "auto,required,auto", `11: the call after the ungrounded answer must use a tool (${client.choices.join()})`);
+}
+{
+  // 12. a count without a tool result goes back too; a greeting does not
+  const count = { index: 0, id: "c12", type: "function", function: { name: "count_by", arguments: '{"by":"sender"}' } };
+  const a = await agentWith([["Die häufigste Stelle kommt in 10 Briefen vor."], [count], ["Laut Zählung: 1 Brief."]]);
+  const out = await a.agent.run("Welche Stelle am häufigsten?");
+  check(out.trace[0]?.tool === "count_by" && out.answer === "Laut Zählung: 1 Brief.", "12: a number without a tool result sends the model to the tools");
+  const g = await agentWith([["Guten Tag! Fragen Sie mich zum Briefarchiv."]]);
+  const hi = await g.agent.run("Hallo");
+  check(hi.trace.length === 0 && g.client.calls() === 1, "12: a greeting is answered without a tool");
 }
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exit(failures ? 1 : 0);
