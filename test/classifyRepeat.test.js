@@ -1,7 +1,8 @@
 // node --test test/classifyRepeat.test.js — once classify_letters has met a
 // running background job, a further call in the same answer does not query
 // again but tells the model to answer with the interim result (Qwen polled
-// eight times in one editor run, 2026-11-21).
+// eight times in one run, 2026-11-21). The job itself was confirmed by the
+// visitor before (server/classify.js start()).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -35,6 +36,7 @@ process.env.LLM_BASE_URL = `http://127.0.0.1:${batch.address().port}`;
 process.env.LLM_API_KEY = "test";
 process.env.CHAT_MODEL = "stub";
 const { createAgent } = await import("../server/agent.js");
+const { CONFIRM } = await import("../server/classify.js");
 
 const records = Array.from({ length: 20 }, (_, i) => ({
   id: String(30000 + i), url: "u", long: `Brief ${i}`, senders: ["Absender"], recipients: ["Empfänger"], dateIso: "1570-01-01",
@@ -57,8 +59,13 @@ after(async () => {
 });
 
 test("a repeated call during a running job is answered from the first result, without a new query", async () => {
-  const agent = await createAgent({ records, publicIndices: records.map((_, i) => i), dataDir, hybridSearch: async () => ({ hits: [], retrieved: {} }), client, model: "stub", extractCitedIds: () => [], normalize: (s) => s.toLowerCase() });
-  const out = await agent.run("Wer äußert sich?", [], { editor: true });
+  const agent = await createAgent({ scope: "all", records, indices: records.map((_, i) => i), dataDir, hybridSearch: async () => ({ hits: [], retrieved: {} }), client, model: "stub", extractCitedIds: () => [], normalize: (s) => s.toLowerCase() });
+  // offered, then confirmed: the job runs
+  const offered = await agent.tools.classify_letters(JSON.parse(call("c0").function.arguments), { loggedIn: true });
+  assert.equal(offered.status, "bestaetigung_noetig");
+  assert.equal(requests, 0);
+  assert.ok((await agent.startClassify(offered[CONFIRM].id)).job);
+  const out = await agent.run("Wer äußert sich?");
   const summaries = out.trace.map((t) => t.summary);
   assert.equal(summaries.length, 3);
   assert.ok(summaries.every((s) => s.startsWith("laeuft")), summaries.join(" | "));

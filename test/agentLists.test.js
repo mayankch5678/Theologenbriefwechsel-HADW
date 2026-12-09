@@ -74,7 +74,7 @@ async function agentWith(script, hits = []) {
   const client = scripted(script);
   const agent = await createAgent({
     records,
-    publicIndices,
+    indices: publicIndices,
     dataDir,
     hybridSearch: async () => ({ hits: hits.map((i) => ({ record: records[i], reasons: ["Schlagwort: Gicht"] })), retrieved: {} }),
     client,

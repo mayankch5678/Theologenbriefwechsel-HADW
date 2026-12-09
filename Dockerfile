@@ -4,6 +4,7 @@
 FROM node:24-slim
 
 ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
     PORT=5055 \
     DATA_DIR=/data/current \
     LOG_DIR=/logs

@@ -1,39 +1,19 @@
-// Abuse protection for the public service. Netways has no per-request cost and
-// the site has few users, so this only stops floods and oversized requests.
-// In memory, one process; nothing is persisted.
+// Load protection for the public service. There is no question limit per
+// visitor and no cookie (decided 2026-12-09): Netways costs nothing per
+// request and the site has few users, so only floods and oversized requests
+// are stopped. In memory, one process; nothing is persisted, nothing about
+// the client (address, cookie, account) is looked at.
 //
-//   RATE_LIMIT_QUESTIONS     questions per device and window on every question
-//                            endpoint (/api/chat, /api/agent, ...). Default 20
-//                            with NODE_ENV=production, otherwise 0 = off, so the
-//                            local evals are not throttled.
-//   RATE_LIMIT_RETRIEVE      /api/retrieve calls per device and window (default
-//                            60 with NODE_ENV=production, otherwise off); its
-//                            own budget, it still costs a Netways embedding.
-//   RATE_LIMIT_WINDOW_MIN    window in minutes (default 10)
-//   AGENT_MAX_CONCURRENT     agent requests open at once, all clients (default 4)
+//   AGENT_MAX_CONCURRENT     questions answered at once, all clients together
+//                            (default 4): /api/agent, /api/agent/stream,
+//                            /api/chat and /api/retrieve each hold a slot
+//                            until their response ends; more get 429 "busy"
 //   MAX_MESSAGE_CHARS        longest accepted question (default 2000; 0 = no limit)
 //   MAX_HISTORY_ENTRIES      history turns passed on to the handler (default 12;
 //                            older turns are dropped, not rejected)
 //   MAX_HISTORY_ENTRY_CHARS  each passed history turn is cut to this (default 4000)
 //
-// Limits count per device (browser), not per IP address: the institute's
-// staff share addresses (decided 2026-11). A device is a random id in the
-// cookie `thbw_device`, signed with a key that lives only in this process
-// (the counts live there too, so a restart forgets both). The cookie is set
-// on a browser's first question, not on page load: that request is refused
-// with 403 `device_required` and the page sends it again at once with the
-// cookie. It is a session cookie, HttpOnly, SameSite=Strict, only for the
-// chatbot's path (/chat/), Secure over HTTPS. A request without a valid
-// cookie (a script without a cookie jar) is always refused, never served
-// from a shared budget. A script that keeps cookies can still start over
-// with a new device, as one could with new addresses before: the hard
-// ceiling is AGENT_MAX_CONCURRENT. Logged-in THBW editors (req.editor,
-// server/editor.js) have no question limit. Device ids are never logged.
-
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { PRODUCTION } from "./config.js";
-
-const COOKIE = "thbw_device";
+// The request body limit (BODY_LIMIT) is express.json's, in server.js.
 
 const int = (name, fallback) => {
   const raw = process.env[name];
@@ -46,75 +26,17 @@ const int = (name, fallback) => {
 const de = (n) => n.toLocaleString("de-DE");
 
 // Read-only GET endpoints that never start model work.
-const FREE_GETS = new Set(["/api/health", "/api/questions", "/api/agent/jobs"]);
+const FREE_GETS = new Set(["/api/health", "/api/questions", "/api/agent/jobs", "/api/session"]);
 
 export function createAbuseGuard() {
   const cfg = {
-    questions: int("RATE_LIMIT_QUESTIONS", PRODUCTION ? 20 : 0),
-    retrieve: int("RATE_LIMIT_RETRIEVE", PRODUCTION ? 60 : 0),
-    windowMin: int("RATE_LIMIT_WINDOW_MIN", 10) || 10,
-    agentMax: int("AGENT_MAX_CONCURRENT", 4),
+    maxConcurrent: int("AGENT_MAX_CONCURRENT", 4),
     maxMessage: int("MAX_MESSAGE_CHARS", 2000),
     historyEntries: int("MAX_HISTORY_ENTRIES", 12),
     historyEntryChars: int("MAX_HISTORY_ENTRY_CHARS", 4000),
   };
-  const windowMs = cfg.windowMin * 60_000;
-
-  // Device cookie: "<random id>.<HMAC of the id>", both base64url.
-  const key = randomBytes(32);
-  const mac = (id) => createHmac("sha256", key).update(id).digest("base64url").slice(0, 22);
-  function deviceOf(req) {
-    const raw = (req.headers.cookie || "").split(";").map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE}=`));
-    const m = raw?.slice(COOKIE.length + 1).match(/^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})$/);
-    if (!m) return null;
-    const ok = timingSafeEqual(Buffer.from(m[2]), Buffer.from(mac(m[1])));
-    return ok ? m[1] : null;
-  }
-  // The cookie belongs to the chatbot's path only: /chat/ behind nginx (which
-  // strips the prefix and says so in X-Forwarded-Prefix), or the prefix the
-  // request came in with, or / when the app is served at the root.
-  function cookiePath(req) {
-    const fwd = String(req.headers["x-forwarded-prefix"] || "").trim();
-    const prefix = /^\/[A-Za-z0-9._~/-]*$/.test(fwd) ? fwd : req.originalUrl.slice(0, Math.max(0, req.originalUrl.indexOf("/api/")));
-    return `${prefix.replace(/\/+$/, "")}/`;
-  }
-  function issueDevice(req, res) {
-    const id = randomBytes(16).toString("base64url");
-    res.append("Set-Cookie", `${COOKIE}=${id}.${mac(id)}; Path=${cookiePath(req)}; HttpOnly; SameSite=Strict${req.secure ? "; Secure" : ""}`);
-  }
-
-  // bucket name -> Map device id -> timestamps (ms) inside the window
-  const buckets = { questions: new Map(), retrieve: new Map() };
-  const MAX_CLIENTS = 50_000; // bounds memory when a script mints devices
-  let agentActive = 0;
-  const rejected = { rate: 0, device: 0, busy: 0, size: 0 };
-
-  function take(bucket, key, limit, now) {
-    const map = buckets[bucket];
-    const fresh = (map.get(key) || []).filter((t) => now - t < windowMs);
-    if (fresh.length >= limit) {
-      map.set(key, fresh);
-      return Math.max(1, Math.ceil((fresh[0] + windowMs - now) / 1000));
-    }
-    fresh.push(now);
-    map.set(key, fresh);
-    if (map.size > MAX_CLIENTS) {
-      let drop = Math.ceil(MAX_CLIENTS / 10);
-      for (const k of map.keys()) {
-        map.delete(k);
-        if (--drop === 0) break;
-      }
-    }
-    return 0;
-  }
-
-  const sweep = setInterval(() => {
-    const now = Date.now();
-    for (const map of Object.values(buckets)) {
-      for (const [k, ts] of map) if (!ts.length || now - ts[ts.length - 1] >= windowMs) map.delete(k);
-    }
-  }, 60_000);
-  sweep.unref();
+  let active = 0;
+  const rejected = { busy: 0, size: 0 };
 
   const reject = (res, status, code, error, retryAfter) => {
     if (retryAfter) res.set("Retry-After", String(retryAfter));
@@ -122,8 +44,7 @@ export function createAbuseGuard() {
   };
 
   function middleware(req, res, next) {
-    // The API path whether or not a /chat prefix is still on the URL (nginx
-    // strips it; the app may also rewrite it before or after this guard).
+    // The API path whether or not a prefix is still on the URL.
     const api = req.path.match(/\/api\/.*$/)?.[0];
     if (!api) return next();
     const message = req.body?.message ?? req.query?.message;
@@ -142,48 +63,17 @@ export function createAbuseGuard() {
         .map((t) => (t && typeof t.content === "string" && t.content.length > cfg.historyEntryChars ? { ...t, content: t.content.slice(0, cfg.historyEntryChars) } : t));
     }
 
-    const bucket = api.startsWith("/api/retrieve") ? "retrieve" : "questions";
-    const limit = cfg[bucket];
-    // Logged-in THBW editors (req.editor, set by server/editor.js from a
-    // verified token) have no question limit; size limits and the agent
-    // concurrency cap below still apply.
-    if (limit > 0 && !req.editor) {
-      const device = deviceOf(req);
-      if (!device) {
-        rejected.device++;
-        issueDevice(req, res);
-        return reject(
-          res,
-          403,
-          "device_required",
-          "Diese Seite braucht ein technisch notwendiges Cookie, das die Zahl der Fragen pro Browser begrenzt. Bitte laden Sie die Seite neu; sind Cookies für diese Seite blockiert, erlauben Sie sie bitte."
-        );
-      }
-      const wait = take(bucket, device, limit, Date.now());
-      if (wait) {
-        rejected.rate++;
-        const minutes = Math.max(1, Math.ceil(wait / 60));
-        return reject(
-          res,
-          429,
-          "rate_limited",
-          `Zu viele Anfragen in kurzer Zeit (höchstens ${de(limit)} in ${de(cfg.windowMin)} Minuten). Bitte versuchen Sie es in etwa ${minutes === 1 ? "einer Minute" : `${minutes} Minuten`} erneut.`,
-          wait
-        );
-      }
-    }
-
-    if (api.startsWith("/api/agent") && cfg.agentMax > 0) {
-      if (agentActive >= cfg.agentMax) {
+    if (cfg.maxConcurrent > 0) {
+      if (active >= cfg.maxConcurrent) {
         rejected.busy++;
         return reject(res, 429, "busy", "Der Recherche-Assistent ist gerade ausgelastet. Bitte versuchen Sie es in einer Minute erneut.", 60);
       }
-      agentActive++;
+      active++;
       let released = false;
       const release = () => {
         if (!released) {
           released = true;
-          agentActive--;
+          active--;
         }
       };
       res.on("finish", release);
@@ -203,10 +93,7 @@ export function createAbuseGuard() {
   }
 
   const stats = () => ({
-    rateLimit: cfg.questions ? `${cfg.questions} questions / ${cfg.windowMin} min per device` : "off",
-    retrieveLimit: cfg.retrieve ? `${cfg.retrieve} / ${cfg.windowMin} min per device` : "off",
-    devices: buckets.questions.size,
-    agentRuns: { active: agentActive, max: cfg.agentMax || null },
+    questionsAtOnce: { active, max: cfg.maxConcurrent || null },
     maxMessageChars: cfg.maxMessage,
     rejected: { ...rejected },
   });

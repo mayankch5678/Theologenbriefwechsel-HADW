@@ -1,11 +1,14 @@
-// Editor mode: a visitor who is logged in to the THBW website as an editor
-// gets the editor features of the chatbot (archive-wide classify_letters
-// runs, no per-device question limit). Visitors are guests and never log in
-// here; the data stays public-only either way.
+// Login: a visitor logged in to the THBW website is logged in here too
+// (decided 2026-11-27). Every account that can log in to THBW counts, in
+// THBW's own order Gast < Hiwi < Mitarbeiter < Admin; an `ausgeschieden`
+// account cannot log in there and is a guest here. A logged-in visitor
+// searches every letter, offen and intern, as on the website, and may start
+// archive-wide classify_letters runs after confirming them; a guest searches
+// the offen letters only (server/scope.js).
 //
-// The chatbot is served on the same origin as the website
-// (https://thbw.hadw-bw.de/chat), so the page can read the login token the
-// THBW client keeps in localStorage ("token", a JWT from POST
+// The chatbot is served on the same origin as the website (under
+// https://thbw.hadw-bw.de/api/v1/chat/), so the page can read the login
+// token the THBW client keeps in localStorage ("token", a JWT from POST
 // /api/v1/auth/login) and sends it with each request as `x-access-token`.
 // The browser only ever sends the token; whether it is valid and which role
 // it carries is decided here, by asking the THBW API:
@@ -22,15 +25,16 @@
 // more with the token's signature altered, and the token is accepted only if
 // that copy is refused. No JWT secret is shared with the chatbot.
 //
-//   THBW_API_URL   the THBW API, e.g. https://thbw.hadw-bw.de/api/v1.
-//                  Unset: editor mode is off and every visitor is a guest.
-//   EDITOR_ROLES   THBW roles that count as editors (default
-//                  Admin,Mitarbeiter,Hiwi: the roles that may edit in THBW;
-//                  Gast accounts can log in there but only read).
+//   THBW_API_URL   the THBW API; on the THBW host http://127.0.0.1:<ThBw
+//                  port>/api/v1, so the check stays on the machine. Unset:
+//                  login is off and every visitor is a guest.
+//   LOGIN_ROLES    THBW roles that count as logged in (default
+//                  Admin,Mitarbeiter,Hiwi,Gast: every role that can log in).
+//                  EDITOR_ROLES, the earlier name, is still read.
 //
 // Results are cached in memory per token (as a SHA-256 hash, never the
 // token): 5 minutes when valid (at most until the token expires), 1 minute
-// when refused. Nothing is logged that identifies the editor.
+// when refused. Nothing is logged that identifies the visitor.
 
 import { createHash } from "node:crypto";
 
@@ -61,12 +65,14 @@ function tampered(token) {
   return token.slice(0, cut) + (token[cut] === "A" ? "B" : "A") + token.slice(cut + 1);
 }
 
-export function createEditorAuth({ apiUrl = process.env.THBW_API_URL, roles = process.env.EDITOR_ROLES } = {}) {
+export const DEFAULT_ROLES = "Admin,Mitarbeiter,Hiwi,Gast";
+
+export function createLoginCheck({ apiUrl = process.env.THBW_API_URL, roles = process.env.LOGIN_ROLES || process.env.EDITOR_ROLES } = {}) {
   const base = (apiUrl || "").trim().replace(/\/+$/, "");
-  const allowed = new Set((roles || "Admin,Mitarbeiter,Hiwi").split(",").map((s) => s.trim()).filter(Boolean));
+  const allowed = new Set((roles || DEFAULT_ROLES).split(",").map((s) => s.trim()).filter(Boolean));
   const cache = new Map(); // sha256(token) -> { until, session }
-  const stats = { editors: 0, refused: 0, errors: 0 };
-  const guest = (reason) => ({ editor: null, loggedIn: false, reason });
+  const stats = { loggedIn: 0, refused: 0, errors: 0 };
+  const guest = (reason) => ({ user: null, reason });
 
   const get = (url, token) => fetch(url, { headers: { "x-access-token": token, accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
 
@@ -79,15 +85,15 @@ export function createEditorAuth({ apiUrl = process.env.THBW_API_URL, roles = pr
       return guest("refused");
     }
     if (real.status !== 200) throw new Error(`THBW API answered ${real.status}`);
-    if (fake.ok) throw new Error("THBW API accepted a token with a broken signature; editor mode refused");
+    if (fake.ok) throw new Error("THBW API accepted a token with a broken signature; login refused");
     const doc = await real.json();
     if (String(doc?._id) !== claim.id) throw new Error("THBW API returned another account");
     const role = doc.role?.v;
     const name = doc.name?.v || doc.short?.v || "";
-    // A Gast account is logged in but no editor; a departed one (ausgeschieden)
-    // can no longer log in to THBW and is treated as a guest here too.
-    if (!allowed.has(role)) return role === "Gast" ? { editor: null, loggedIn: true, reason: "role" } : guest("role");
-    return { editor: { name, role }, loggedIn: true };
+    // A departed account (ausgeschieden) can no longer log in to THBW and is
+    // a guest here too, even with a token from before.
+    if (!allowed.has(role)) return guest("role");
+    return { user: { name, role } };
   }
 
   async function verify(token) {
@@ -102,12 +108,12 @@ export function createEditorAuth({ apiUrl = process.env.THBW_API_URL, roles = pr
     let ttl;
     try {
       session = await ask(token, claim);
-      ttl = session.editor ? Math.min(VALID_TTL_MS, claim.exp - Date.now()) : REFUSED_TTL_MS;
-      stats[session.editor ? "editors" : "refused"]++;
+      ttl = session.user ? Math.min(VALID_TTL_MS, claim.exp - Date.now()) : REFUSED_TTL_MS;
+      stats[session.user ? "loggedIn" : "refused"]++;
     } catch (err) {
       // Unreachable or unexpected answers fail closed: the visitor is a guest.
       stats.errors++;
-      console.warn(`editor check failed: ${err?.name === "TimeoutError" ? `no answer from ${base} within ${TIMEOUT_MS / 1000} s` : err?.message || err}`);
+      console.warn(`login check failed: ${err?.name === "TimeoutError" ? `no answer from ${base} within ${TIMEOUT_MS / 1000} s` : err?.message || err}`);
       session = guest("error");
       ttl = ERROR_TTL_MS;
     }
@@ -117,16 +123,15 @@ export function createEditorAuth({ apiUrl = process.env.THBW_API_URL, roles = pr
     return session;
   }
 
-  // Sets req.editor ({name, role} or null) and req.login (the full session)
-  // for API requests; the abuse guard and the agent read req.editor.
+  // Sets req.user ({name, role} of the THBW account, or null for a guest) on
+  // API requests; the server picks the data scope and the agent's rights
+  // from it, never from anything else the browser sends.
   async function middleware(req, res, next) {
-    req.editor = null;
-    req.login = guest("none");
+    req.user = null;
     const token = req.get("x-access-token");
     if (!token || !/\/api\//.test(req.path)) return next();
     try {
-      req.login = await verify(token.trim());
-      req.editor = req.login.editor;
+      req.user = (await verify(token.trim())).user;
       next();
     } catch (err) {
       next(err);

@@ -1,13 +1,17 @@
-// Log of agent runs, LOG_DIR/agent-log.jsonl (one JSON object per line).
+// Log of agent runs, LOG_DIR/agent-log.jsonl (one JSON object per line),
+// for the anonymous usage statistics of `npm run stats` (decided 2026-12-09).
 //
-//   AGENT_LOG=full       question, tool trace, answer, token usage (default
-//                        outside production; what the prototype always wrote)
-//   AGENT_LOG=questions  question, time, steps, tools used, number of cited
-//                        letters, run id, whether it was stopped; no answer
-//                        (default with NODE_ENV=production)
+//   AGENT_LOG=questions  usage statistics (default with NODE_ENV=production):
+//                        question text, time, whether the visitor was logged
+//                        in, tool steps and the tools used, the cited letter
+//                        numbers, whether the visitor stopped the run. No
+//                        answer, no account, no address, no run id.
+//   AGENT_LOG=full       everything above plus tool trace, answer and token
+//                        usage (default outside production, for development)
 //   AGENT_LOG=off        nothing
 //
-// No mode stores an IP address, user agent or any other client identifier.
+// No mode stores an IP address, user agent, login token, account name or any
+// other client identifier; nothing is set in the browser for it either.
 // Rotation and retention are left to logrotate (see Docs/DEPLOYMENT.md).
 
 import { appendFile, mkdir } from "node:fs/promises";
@@ -22,7 +26,7 @@ export const AGENT_LOG_FILE = path.join(LOG_DIR, "agent-log.jsonl");
 
 let dirReady = null;
 
-// entry: { at, question, steps, usage, citationRetry, cited, trace, answer }
+// entry: { at, id, question, loggedIn, steps, usage, citationRetry, aborted, cited, trace, answer }
 export function logAgentRun(entry) {
   if (AGENT_LOG === "off") return;
   const line =
@@ -30,12 +34,11 @@ export function logAgentRun(entry) {
       ? entry
       : {
           at: entry.at,
-          ...(entry.id ? { id: entry.id } : {}), // random run id, matches the server's console lines
           question: entry.question,
+          loggedIn: entry.loggedIn === true,
           steps: entry.steps,
-          tools: [...new Set((entry.trace || []).map((t) => t.tool))],
-          cited: (entry.cited || []).length,
-          citationRetry: entry.citationRetry,
+          tools: (entry.trace || []).map((t) => t.tool), // in order, one per call
+          cited: entry.cited || [], // letter numbers cited in the answer
           ...(entry.aborted ? { aborted: true } : {}), // the visitor pressed Stop
         };
   dirReady ||= mkdir(LOG_DIR, { recursive: true });

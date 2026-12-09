@@ -16,16 +16,20 @@
     "classify:places": "node scripts/classifyPlaces.js",
     "start": "node server/server.js",
     "build:chunks": "node scripts/buildChunkIndex.js",
-    "check:public": "node scripts/checkPublicData.js",
     "classify:topup": "node scripts/topUpClassify.js",
     "refresh:data": "bash scripts/refresh-data.sh",
     "test": "node --test test/*.test.js",
-    "test:stream": "node test/agentStream.js"
+    "test:stream": "node test/agentStream.js",
+    "check:data": "node scripts/checkData.js",
+    "stats": "node scripts/usageStats.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.19.2",
     "mongodb": "^6.9.0",
     "openai": "^7.4.0"
+  },
+  "engines": {
+    "node": ">=18.20"
   }
 }

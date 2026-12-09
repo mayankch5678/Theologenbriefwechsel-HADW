@@ -11,16 +11,42 @@
 //   NODE_ENV=production  turns on the defaults meant for the public service:
 //                 rate limits, question-only logging, the classify cap
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// Variables already set in the environment win over .env (loadEnvFile does
-// not overwrite them), so `FOO=1 npm start` still overrides the file.
+// KEY=value lines of a .env file: `#` comments, an optional `export `, values
+// in single or double quotes (double quotes turn \n into a line break), and
+// a trailing ` # comment` after an unquoted value. Node 18, which the THBW
+// server runs, has no process.loadEnvFile (Node 20.12+), hence this parser.
+export function parseEnv(text) {
+  const out = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!m) continue;
+    let v = m[2].trim();
+    const q = v[0];
+    if ((q === '"' || q === "'") && v.indexOf(q, 1) > 0) {
+      v = v.slice(1, v.indexOf(q, 1));
+      if (q === '"') v = v.replace(/\\n/g, "\n");
+    } else {
+      v = v.replace(/\s+#.*$/, "");
+    }
+    out[m[1]] = v;
+  }
+  return out;
+}
+
+// Variables already set in the environment win over .env, so `FOO=1 npm
+// start` still overrides the file.
 const ENV_FILE = path.join(ROOT, ".env");
-if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+if (existsSync(ENV_FILE)) {
+  for (const [k, v] of Object.entries(parseEnv(readFileSync(ENV_FILE, "utf8")))) {
+    if (process.env[k] === undefined) process.env[k] = v;
+  }
+}
 
 export const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || "data");
 export const LOG_DIR = path.resolve(ROOT, process.env.LOG_DIR || DATA_DIR);

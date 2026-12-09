@@ -7,25 +7,35 @@
 // text/event-stream; every event is one `data: {json}` line with a `type`:
 // the run's own events (start, model, step, delta, reset, wait — see run()
 // in agent.js), then exactly one of
-//   {type:"done", answer, sources, lists, agent}   agent = the /api/agent "agent" object
+//   {type:"done", answer, sources, lists, confirm, agent}   agent = the /api/agent "agent" object
 //   {type:"error", error}
 // lists: the complete result sets the model asked to show (full_list), each
 // {kind: "filter"|"search", title, note, total, truncated, letters}.
+// confirm: archive-wide classify runs offered to a logged-in visitor, each
+// {id, letters, minutes, criterion, completes}; the page starts one with
+// POST api/classify/start {id}. Always [] for guests.
 // Streamed text is provisional; the answer in "done" is the one that counts
 // (it differs when the citation guard rewrote the answer).
 //
 // When the client goes away (Stop button, closed tab) the run is aborted:
 // no further model calls are made.
 
-const HEARTBEAT_MS = 15000; // keeps nginx (proxy_read_timeout 60 s) from closing a long tool step
+// The stream passes nginx (the live site forwards /api/ to the THBW
+// backend, which proxies /api/v1/chat/ here) with nginx's default settings:
+// X-Accel-Buffering: no turns its proxy buffering off for this response, and
+// a comment line every 15 s stays well inside its default 60 s
+// proxy_read_timeout while a tool step or a 429 wait sends nothing.
+const HEARTBEAT_MS = 15000;
 
+// getAgent(req): the agent of the visitor's scope (server.js), or null while
+// the server starts.
 export function streamAgent({ getAgent, sanitizeHistory }) {
   return async (req, res) => {
     const { message, history: rawHistory } = req.body || {};
     if (!message || typeof message !== "string") {
       return res.status(400).json({ error: "Missing 'message' string in request body." });
     }
-    const agent = getAgent();
+    const agent = getAgent(req);
     if (!agent) return res.status(503).json({ error: "Der Assistent wird gerade gestartet. Bitte versuchen Sie es gleich noch einmal." });
 
     res.set({
@@ -48,14 +58,14 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
 
     const started = Date.now();
     try {
-      // req.editor: set by server/editor.js from a verified THBW login token.
-      const out = await agent.run(message, sanitizeHistory(rawHistory), { signal: controller.signal, onEvent: send, editor: Boolean(req.editor) });
+      const out = await agent.run(message, sanitizeHistory(rawHistory), { signal: controller.signal, onEvent: send });
       if (!out.aborted) {
         send({
           type: "done",
           answer: out.answer,
           sources: out.sources,
           lists: out.lists,
+          confirm: out.confirm || [],
           agent: {
             id: out.id,
             steps: out.steps,
@@ -65,7 +75,7 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
             seenCount: out.seenCount,
             usage: out.usage,
             ms: Date.now() - started,
-            jobs: req.editor ? agent.jobs() : [],
+            jobs: agent.scope === "all" ? agent.jobs() : [],
           },
         });
       }

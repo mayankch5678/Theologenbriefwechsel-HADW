@@ -6,10 +6,12 @@
 // with the Eucharist") — no top-K sample stands in for the whole archive.
 // Here the model drives: it calls deterministic tools (metadata filter,
 // group-by count, value lookup, full-letter read) and the existing hybrid
-// search, sees the results, and decides the next step. Every tool walks
-// publicIndices only, so `intern` letters can no more leak here than in
-// /api/chat. The citation guard is the same: an answer may cite only ids
-// that some tool result actually contained.
+// search, sees the results, and decides the next step. One agent per data
+// scope (server/scope.js): the guests' agent holds only the offen letters,
+// masked, so an intern letter can no more reach a guest here than in
+// /api/chat; the agent of logged-in visitors holds every letter. Every tool
+// walks its agent's `indices` only. The citation guard is the same: an
+// answer may cite only ids that some tool result actually contained.
 //
 // Kept out of server.js on purpose: the one-shot path and its eval stay
 // untouched; this module receives the loaded indexes at startup.
@@ -18,7 +20,7 @@ import { readFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { createClassifier } from "./classify.js";
+import { createClassifier, CONFIRM, CLASSIFY_PUBLIC_MAX } from "./classify.js";
 import { createBatchPool } from "./llm.js";
 
 const MAX_STEPS = Number(process.env.AGENT_MAX_STEPS || 8);
@@ -36,6 +38,18 @@ const TOOL_MARKUP = /<｜/;
 // OpenAI SDK has already retried twice within about a second by then.
 const RATE_LIMIT_WAITS = [5, 15, 30, 45]; // 95 s in all: longer than the 60 s Netways window (measured 2026-11-13)
 const TOOL_RESULT_MAX_CHARS = 32000; // hard cap per tool message
+// Tool calls the loop runs from one model message. Qwen4 sent 30 to 40
+// list_values calls at once and used up the step limit without an answer
+// (agent eval, 2026-12-09); the rest are answered with a short refusal.
+const CALLS_PER_STEP = Number(process.env.AGENT_CALLS_PER_STEP || 8);
+// An answer written without any tool call that states a count of letters or
+// names a tool is sent back to the tools (run()); greetings and off-topic
+// questions still get an answer without one (a year range such as
+// 1550–1620 in a greeting is no claim).
+const TOOL_NAMES = /\b(search_letters|filter_letters|count_by|list_values|classify_letters|regest_issues|read_letter)\b/;
+// A count of letters stated without a tool ("in **10 Briefen**").
+const COUNT_CLAIM = /\d[\d.,]*\**\s*(Briefe|Briefen|Brief|Treffer|Mal|Nennungen|Regesten|Absender)\b/i;
+const looksSourced = (text) => COUNT_CLAIM.test(text) || TOOL_NAMES.test(text);
 const REGEST_SNIPPET = 260;
 const VOLLTEXT_MAX = 8000;
 const PAGE_MAX = 50;
@@ -231,6 +245,31 @@ const TOOLS = [
 ];
 const TOOL_ARGS = Object.fromEntries(TOOLS.map((t) => [t.function.name, new Set(Object.keys(t.function.parameters?.properties || {}))]));
 
+// What the tool descriptions say about the archive, per scope.
+function toolsFor(scope, regests, cap) {
+  const n = `~${(Math.round(regests / 100) * 100).toLocaleString("de-DE")}`;
+  const classifyScope =
+    scope === "all"
+      ? `Ohne filter = ganzes Archiv, öffentliche und interne Briefe (${n} Regesten). Einen neuen archivweiten Lauf startest du nie selbst: das Ergebnis meldet dann, wie viele Regesten zu lesen sind und wie lange das dauert, und der Nutzer startet ihn mit einer Schaltfläche; schon ausgewertete Kriterien antworten sofort aus dem Cache. `
+      : `Ohne filter = ganzes öffentliches Archiv (${n} Regesten): nur für schon ausgewertete Kriterien möglich (dann sofort aus dem Cache); ein neues Kriterium liest höchstens ${cap} Regesten, also mit filter eingrenzen. `;
+  const archive = scope === "all" ? "GESAMTE Archiv (öffentliche und interne Briefe)" : "GESAMTE öffentliche Archiv";
+  return JSON.parse(
+    JSON.stringify(TOOLS)
+      .replaceAll("GESAMTE öffentliche Archiv", archive)
+      .replace(
+        "Ohne filter = ganzes Archiv (~18.000 Regesten, läuft dann als Hintergrundauftrag: mit DeepSeek etwa 30 Minuten, mit dem Netways-Testzugang wegen dessen Kontingent etwa 4 bis 5 Stunden; Ergebnis wird gecacht, ein Zwischenstand kommt sofort). ",
+        classifyScope
+      )
+      .replace("Weglassen = ganzes öffentliches Archiv.", scope === "all" ? "Weglassen = ganzes Archiv." : "Weglassen = ganzes öffentliches Archiv.")
+  );
+}
+
+function systemPromptFor(scope) {
+  return scope === "all"
+    ? SYSTEM_PROMPT.replace("Die Werkzeuge arbeiten über das gesamte öffentliche Archiv;", "Die Werkzeuge arbeiten über das gesamte Archiv, öffentliche und interne Briefe (der Nutzer ist auf der THBW-Seite angemeldet);")
+    : SYSTEM_PROMPT;
+}
+
 const SYSTEM_PROMPT = `Du bist ein Recherche-Assistent für das Briefarchiv der Theologenbriefwechsel im Südwesten des Reichs (1550–1620), Heidelberger Akademie der Wissenschaften. Du beantwortest Fragen, indem du Werkzeuge aufrufst, die das Archiv durchsuchen, filtern und zählen. Antworte in der Sprache der Frage (Deutsch, Englisch oder Französisch), vom ersten Satz an; keine Vorbemerkung in einer anderen Sprache.
 
 ARBEITSWEISE
@@ -241,9 +280,10 @@ ARBEITSWEISE
 - Fragen nach Briefen, die einen Sachbegriff erwähnen oder nennen ("Welche Briefe erwähnen X?", "In welchen Briefen kommt X vor?"): filter_letters mit mentions und full_list: true. Nimm den Begriff WÖRTLICH, wie die Frage ihn nennt, in der Grundform ("den Kometen" → mentions "Komet", "die Pest" → "Pest"); Flexionen und Komposita findet das Werkzeug selbst. KEINE Synonyme, Übersetzungen oder Oberbegriffe in die Suche, die Liste oder die Zahl aufnehmen (für "Gicht" nicht "Podagra", für "Pest" nicht "Seuche"), außer die Frage verlangt sie ausdrücklich. Verwandte Schlagworte (verwandt_nicht_in_liste) zeigt die Seite selbst unter der Liste an: schreibe keine eigene Zeile "Verwandt …" und nenne keine Synonyme aus eigenem Wissen. Die Liste ist genau das Werkzeugergebnis: behaupte nie, Briefe daraus seien ausgeschlossen oder nicht mitgezählt. search_letters nur zusätzlich, wenn mentions nichts findet.
 - Schlagworte (Schlagworte der Editoren) sind das Urteil der Editoren über den Inhalt eines Briefs — ein Brief mit passendem Schlagwort behandelt das Thema, auch wenn das Regest den Begriff nicht wörtlich nennt.
 - Wenn ein Werkzeug nichts liefert, formuliere um oder probiere einen anderen Weg (andere Schreibweise via list_values, anderes Feld), bevor du aufgibst.
+- list_values ist ein Nachschlagewerkzeug: höchstens 8 Aufrufe pro Frage, mit kurzen Wortstämmen (contains "Krieg" findet auch "Hugenottenkrieg"), nicht jedes Synonym einzeln.
 - Fragen nach Haltung/Tendenz/Ton/Position von Autoren oder nach einem Vergleich, der Lesen erfordert ("eher versöhnlich als abgrenzend", "wer äußert sich kritisch über X"): NICHT aus einer Suchstichprobe schließen und NICHT aus Schlagwort-Zählungen (ein Schlagwort nennt das Thema, nicht die Haltung). Stattdessen classify_letters mit einem klaren Kriterium und 2–4 Labels; ohne filter für das ganze Archiv. Pro Frage nur EIN classify_letters-Aufruf — nicht mit umformulierten Kriterien oder Teilfiltern wiederholen (jeder neue Wortlaut ist ein neuer Auftrag, der das Budget halbiert). Bei "welche Autoren sind eher X"-Fragen sort_by auf das Label X und min_letters 10 setzen — die Rangfolge ist der Anteil, nicht die Briefzahl; viel schreibende Autoren getrennt erwähnen. Nenne in der Antwort: Umfang, wie viele Briefe klassifiziert/bestimmbar sind, pro Autor Anteil und Zahlen mit Brief-Nummern und Zitaten, und dass die Labels auf dem Regest-Wortlaut beruhen. Bei Status "laeuft" ausdrücklich als Zwischenstand kennzeichnen. Für Fragen nach Nachrichten aus dem Ausland gilt die Spezialregel unten.
-- Nachrichten/Ereignisse aus dem Ausland ("Ausland", "aus dem Ausland", "Nachrichten aus …", auch ohne das Wort "Nachrichten"): Gemeint sind politische Nachrichten im Sinne von Zeitungsnachrichten (Neuigkeiten über Ereignisse), nicht Briefe als Mitteilungen. Die Schlagworte der Editoren sind unvollständig; deine Aufgabe ist Deutung, nicht Wortabgleich. Immer BEIDE Wege ausführen: (1) Regesten lesen: classify_letters OHNE filter (gesamtes Archiv; läuft als Hintergrundauftrag, Zwischenstand sofort melden) mit genau diesem Kriterium: "Berichtet der Brief politische oder militärische Nachrichten aus dem Ausland, also über Ereignisse außerhalb des Reichs (z.B. Frankreich, Niederlande, England, Italien, Ungarn, Spanien, Polen, Osmanisches Reich, Genf, Savoyen)? Die Eidgenossenschaft (Zürich, Basel, Bern usw.) gilt hier nicht als Ausland, Genf und Savoyen dagegen schon. Rein kirchliche oder persönliche Angelegenheiten ohne politisches Ereignis zählen nicht." und den Labels erwaehnt / erwaehnt_nicht, sort_by "erwaehnt", min_letters 10 (eine Absendertabelle ist dann nach Anteil sortiert; so auch beschriften). (2) Schlagworte deuten: mit list_values (field "subject") die Schlagworte zu ausländischen Ländern, Herrschern und Ereignissen suchen, nicht nur "Nachrichten aus …", sondern z.B. auch Kriege, Aufstände, Friedensschlüsse, Hinrichtungen, Religionsgespräche im Ausland; selbst entscheiden, welche davon politische Nachrichten aus dem Ausland bezeichnen, und die Briefe dazu mit filter_letters/count_by holen. Für die Gesamtzahl aus (2) die gewählten Schlagworte als subject_any an count_by/filter_letters geben (keine Doppelzählung). Wenn (1) fertig ist: classify_letters mit demselben Kriterium und denselben Labels, aber filter {subject_any: …} aufrufen (kommt aus dem Cache); die Differenz der erwaehnt-Zahlen sind die Briefe, die nur die Regest-Lektüre findet. In der Antwort: die Zahl aus (1), die Zahl aus (2) und diese Differenz getrennt nennen, Beispiele mit Zitaten, und die Abgrenzung (Eidgenossenschaft nicht als Ausland, Genf und Savoyen schon) in einem Satz. Die Ortsklassifikation (mentions_foreign, land_mentioned) für diese Fragen NICHT verwenden: ein ausländischer Ort im Brief heißt noch nicht, dass von dort Nachrichten berichtet werden. Formale Mängel in Regesten (unvollständige Sätze, Tippfehler) beantwortet regest_issues.
-- Emotionen/Gefühle in den Briefen ("Welche Emotionen werden thematisiert?"): Nennt die Frage nur die Schlagworte, nur Weg (a); nennt sie nur die Regesten, nur Weg (b); sonst beide und vergleichen. (a) Schlagworte: mit list_values (field "subject") die Sachschlagworte zu Gefühlen suchen (z.B. Dank, Freude, Trauer, Klage, Kummer, Schmerz, Furcht, Angst, Sorge, Zorn, Wut, Hass, Neid, Hoffnung, Trost, Mitleid, Melancholie, Scham) und selbst entscheiden, welche wirklich ein Gefühl von Menschen bezeichnen (nicht theologische Begriffe wie "Zorn Gottes" oder "Gottesfurcht", nicht "Gastfreundschaft", "Kopfschmerzen", "Undankbarkeit der gegenwärtigen Zeit"). Die gewählten Schlagworte den fünf Familien unten zuordnen und je Familie die Briefzahl ohne Doppelzählung nennen: filter_letters mit subject_any und limit 1 aufrufen, die Briefzahl steht im Ergebnis. NICHT count_by verwenden, das zählt Schlagworte statt Briefe. (b) Regesten: classify_letters OHNE filter mit genau diesem Kriterium: "Welches Gefühl wird im Regest am deutlichsten thematisiert, also ausdrücklich genannt oder klar beschrieben (Gefühle des Absenders oder geschilderter Personen)? Grußformeln, bloße Höflichkeit und theologische Begriffe wie Zorn Gottes zählen nicht; ein ausdrücklicher Dank zählt. Ohne erkennbares Gefühl: nicht_bestimmbar." und genau diesen Labels: dank_freude ("Dank, Freude, Zuneigung, freundschaftliche Verbundenheit"), trauer_klage ("Trauer, Kummer, Klage, Schmerz, Mitleid, Niedergeschlagenheit"), angst_sorge ("Angst, Furcht, Sorge, Beunruhigung"), zorn_empoerung ("Zorn, Ärger, Empörung, Hass, Neid, Kränkung, Enttäuschung"), hoffnung_trost ("Hoffnung, Trost, Zuversicht, Gottvertrauen"). Vergleich: je Familie die Zahl aus (a) neben der Zahl aus (b); dann classify_letters mit denselben Angaben und filter {subject_any: alle in (a) gewählten Schlagworte} (kommt aus dem Cache): Nenne dann drei Zahlen ausdrücklich: (i) Briefe mit Gefühl laut Regest insgesamt (bestimmbare Briefe minus nicht_bestimmbar des Gesamtlaufs), (ii) davon Briefe, die auch ein Gefühls-Schlagwort tragen (Summe der fünf Labels im gefilterten Lauf), (iii) Differenz (i) minus (ii) = Briefe mit Gefühl im Regest, aber ohne Gefühls-Schlagwort. Keine Vermutungen über die Gründe der Abweichung. Beginne die Antwort direkt mit der Überschrift, ohne Vorbemerkung über deine Werkzeuge. Beispiele mit Zitaten. Sagen, dass (b) pro Brief nur das deutlichste Gefühl zählt.
+- Nachrichten/Ereignisse aus dem Ausland ("Ausland", "aus dem Ausland", "Nachrichten aus …", auch ohne das Wort "Nachrichten"): Gemeint sind politische Nachrichten im Sinne von Zeitungsnachrichten (Neuigkeiten über Ereignisse), nicht Briefe als Mitteilungen. Die Schlagworte der Editoren sind unvollständig; deine Aufgabe ist Deutung, nicht Wortabgleich. Immer BEIDE Wege ausführen, (1) als ersten Werkzeugaufruf: (1) Regesten lesen: classify_letters OHNE filter (gesamtes Archiv; läuft als Hintergrundauftrag, Zwischenstand sofort melden) mit genau diesem Kriterium: "Berichtet der Brief politische oder militärische Nachrichten aus dem Ausland, also über Ereignisse außerhalb des Reichs (z.B. Frankreich, Niederlande, England, Italien, Ungarn, Spanien, Polen, Osmanisches Reich, Genf, Savoyen)? Die Eidgenossenschaft (Zürich, Basel, Bern usw.) gilt hier nicht als Ausland, Genf und Savoyen dagegen schon. Rein kirchliche oder persönliche Angelegenheiten ohne politisches Ereignis zählen nicht." und den Labels erwaehnt / erwaehnt_nicht, sort_by "erwaehnt", min_letters 10 (eine Absendertabelle ist dann nach Anteil sortiert; so auch beschriften). (2) Schlagworte deuten: mit list_values (field "subject") die Schlagworte zu ausländischen Ländern, Herrschern und Ereignissen suchen, nicht nur "Nachrichten aus …", sondern z.B. auch Kriege, Aufstände, Friedensschlüsse, Hinrichtungen, Religionsgespräche im Ausland; selbst entscheiden, welche davon politische Nachrichten aus dem Ausland bezeichnen, und die Briefe dazu mit filter_letters/count_by holen. Für die Gesamtzahl aus (2) die gewählten Schlagworte als subject_any an count_by/filter_letters geben (keine Doppelzählung). Wenn (1) fertig ist: classify_letters mit demselben Kriterium und denselben Labels, aber filter {subject_any: …} aufrufen (kommt aus dem Cache); die Differenz der erwaehnt-Zahlen sind die Briefe, die nur die Regest-Lektüre findet. In der Antwort: die Zahl aus (1), die Zahl aus (2) und diese Differenz getrennt nennen, Beispiele mit Zitaten, und die Abgrenzung (Eidgenossenschaft nicht als Ausland, Genf und Savoyen schon) in einem Satz. Die Ortsklassifikation (mentions_foreign, land_mentioned) für diese Fragen NICHT verwenden: ein ausländischer Ort im Brief heißt noch nicht, dass von dort Nachrichten berichtet werden. Formale Mängel in Regesten (unvollständige Sätze, Tippfehler) beantwortet regest_issues.
+- Emotionen/Gefühle in den Briefen ("Welche Emotionen werden thematisiert?"): Nennt die Frage nur die Schlagworte, nur Weg (a); nennt sie nur die Regesten, nur Weg (b); sonst beide und vergleichen, mit classify_letters aus Weg (b) als erstem Werkzeugaufruf. (a) Schlagworte: mit list_values (field "subject") die Sachschlagworte zu Gefühlen suchen (z.B. Dank, Freude, Trauer, Klage, Kummer, Schmerz, Furcht, Angst, Sorge, Zorn, Wut, Hass, Neid, Hoffnung, Trost, Mitleid, Melancholie, Scham) und selbst entscheiden, welche wirklich ein Gefühl von Menschen bezeichnen (nicht theologische Begriffe wie "Zorn Gottes" oder "Gottesfurcht", nicht "Gastfreundschaft", "Kopfschmerzen", "Undankbarkeit der gegenwärtigen Zeit"). Die gewählten Schlagworte den fünf Familien unten zuordnen und je Familie die Briefzahl ohne Doppelzählung nennen: filter_letters mit subject_any und limit 1 aufrufen, die Briefzahl steht im Ergebnis. NICHT count_by verwenden, das zählt Schlagworte statt Briefe. (b) Regesten: classify_letters OHNE filter mit genau diesem Kriterium: "Welches Gefühl wird im Regest am deutlichsten thematisiert, also ausdrücklich genannt oder klar beschrieben (Gefühle des Absenders oder geschilderter Personen)? Grußformeln, bloße Höflichkeit und theologische Begriffe wie Zorn Gottes zählen nicht; ein ausdrücklicher Dank zählt. Ohne erkennbares Gefühl: nicht_bestimmbar." und genau diesen Labels: dank_freude ("Dank, Freude, Zuneigung, freundschaftliche Verbundenheit"), trauer_klage ("Trauer, Kummer, Klage, Schmerz, Mitleid, Niedergeschlagenheit"), angst_sorge ("Angst, Furcht, Sorge, Beunruhigung"), zorn_empoerung ("Zorn, Ärger, Empörung, Hass, Neid, Kränkung, Enttäuschung"), hoffnung_trost ("Hoffnung, Trost, Zuversicht, Gottvertrauen"). Vergleich: je Familie die Zahl aus (a) neben der Zahl aus (b); dann classify_letters mit denselben Angaben und filter {subject_any: alle in (a) gewählten Schlagworte} (kommt aus dem Cache): Nenne dann drei Zahlen ausdrücklich: (i) Briefe mit Gefühl laut Regest insgesamt (bestimmbare Briefe minus nicht_bestimmbar des Gesamtlaufs), (ii) davon Briefe, die auch ein Gefühls-Schlagwort tragen (Summe der fünf Labels im gefilterten Lauf), (iii) Differenz (i) minus (ii) = Briefe mit Gefühl im Regest, aber ohne Gefühls-Schlagwort. Keine Vermutungen über die Gründe der Abweichung. Beginne die Antwort direkt mit der Überschrift, ohne Vorbemerkung über deine Werkzeuge. Beispiele mit Zitaten. Sagen, dass (b) pro Brief nur das deutlichste Gefühl zählt.
 - Polemik ("schärfste Polemik", "polemischste Briefe", Schmähungen): classify_letters OHNE filter mit genau diesem Kriterium: "Wie scharf ist der polemische Ton des Briefs laut Regest, also Angriffe, Schmähungen, Spott oder Verketzerung gegen Personen oder Gruppen?" und genau diesen Labels: scharf ("heftige Angriffe, Schmähungen, Spott, Verketzerung, Beschimpfung"), gemaessigt ("sachliche Kritik oder Widerspruch ohne Schärfe"); ohne Polemik: nicht_bestimmbar. sort_by "scharf", min_letters 10. In der Antwort die Zahl der scharf polemischen Briefe, die Absender mit dem höchsten Anteil und die schärfsten Stellen als Zitate mit Brief-Nummer.
 - Konfessionelle Versöhnung oder Abgrenzung ("eher auf Versöhnung und Ausgleich bedacht als auf Abgrenzung", "versöhnlich", "irenisch"): classify_letters OHNE filter mit genau diesem Kriterium: "Zeigt der Absender in diesem Brief eine Haltung, die auf konfessionelle (religiöse) Versöhnung und Ausgleich zwischen den Konfessionen bedacht ist, oder eher auf Abgrenzung und Polemik gegen Andersgläubige?" und genau diesen Labels: versoehnlich ("Der Brief ist auf Ausgleich, Einheit, Vermittlung oder versöhnliche Verständigung zwischen den Konfessionen bedacht; betont Gemeinsamkeiten, Mäßigung, Frieden."), abgrenzend ("Der Brief grenzt sich ab, polemisiert gegen Andersgläubige, betont konfessionelle Differenzen, warnt vor Irrlehre oder fordert Abwehr."). sort_by "versoehnlich", min_letters 10.
 
@@ -257,10 +297,18 @@ STRIKTE REGELN FÜR DIE ANTWORT
 7. Stelle keine Rückfragen und biete keine weiteren Schritte an ("Soll ich …?"). Wenn eine Prüfung sinnvoll ist, führe sie selbst mit den Werkzeugen aus, bevor du antwortest.
 8. Schreibe die Antwort erst, wenn alle Werkzeugaufrufe abgeschlossen sind — kein Antworttext in derselben Nachricht wie ein Werkzeugaufruf. Die Antwort ist eine einzige, vollständige Nachricht.`;
 
-export async function createAgent({ records, publicIndices, dataDir, hybridSearch, embed = null, client, model, extra = {}, extractCitedIds, normalize, log = () => {} }) {
-  // ---- static lookups over public letters ----------------------------------
+// scope: "public" (guests) or "all" (logged-in visitors), server/scope.js.
+// records: the scope's view of the corpus (guests: masked copies);
+// indices: the record indices of the scope; mask: applied to every further
+// text the agent reads from the data dir (guests: references to non-public
+// letters), identity for "all".
+export async function createAgent({ records, indices, scope = "public", mask = (t) => t, dataDir, hybridSearch, embed = null, client, model, extra = {}, extractCitedIds, normalize, log = () => {} }) {
+  // ---- static lookups over the scope's letters -----------------------------
   const byId = new Map();
-  for (const i of publicIndices) byId.set(String(records[i].id), i);
+  for (const i of indices) byId.set(String(records[i].id), i);
+  const regestTotal = indices.filter((i) => !records[i].regestSynthetic).length;
+  const TOOLS_SCOPE = toolsFor(scope, regestTotal, Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : 300);
+  const PROMPT = systemPromptFor(scope);
 
   // Full transcriptions live in a sidecar (corpus carries only 1,500 chars).
   const fulltextById = new Map();
@@ -269,7 +317,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     for (const line of (await readFile(ftFile, "utf8")).split("\n")) {
       if (!line) continue;
       const r = JSON.parse(line);
-      if (r.sichtbar !== "intern") fulltextById.set(String(r.id), r);
+      if (byId.has(String(r.id))) fulltextById.set(String(r.id), { volltext: mask(r.volltext), erlaeuterung: mask(r.erlaeuterung) });
     }
   }
 
@@ -309,7 +357,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       let d;
       try { d = JSON.parse(line); } catch { continue; }
       n++;
-      const findings = [...(d.maengel || []), ...(d.heuristik || [])];
+      const findings = [...(d.maengel || []), ...(d.heuristik || [])].map((x) => ({ ...x, stelle: mask(x.stelle), hinweis: mask(x.hinweis) }));
       if (findings.length && byId.has(d.id)) next.set(d.id, findings);
     }
     regestIssues = next;
@@ -317,7 +365,6 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     regestMtime = m;
   }
   await loadRegestIssues();
-  const regestTotal = publicIndices.filter((i) => !records[i].regestSynthetic).length;
 
   const fieldValues = (r, field) => {
     switch (field) {
@@ -426,7 +473,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     return true;
   }
 
-  const filtered = (f) => publicIndices.filter((i) => matches(records[i], f));
+  const filtered = (f) => indices.filter((i) => matches(records[i], f));
 
   const compact = (r) => ({
     id: String(r.id),
@@ -443,8 +490,9 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
   const clampInt = (v, def, max) => Math.max(0, Math.min(max, Number.isFinite(Number(v)) && v !== undefined ? Number(v) : def));
 
   // The visitor's copy of a tool's complete result set: every letter of the
-  // set, public by construction (the tools only walk publicIndices), in the
-  // tool's own order, so the list shows exactly what the tool found.
+  // set, of the visitor's scope by construction (the tools only walk
+  // `indices`), in the tool's own order, so the list shows exactly what the
+  // tool found.
   function fullList({ key, kind, title, note, rows, related = [] }) {
     const letters = rows.slice(0, FULL_LIST_MAX).map(({ i, src }) => {
       const r = records[i];
@@ -454,6 +502,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
         from: (r.senders || []).join("; "),
         to: (r.recipients || []).join("; "),
         ...(src ? { src } : {}),
+        ...(r.sichtbar !== "offen" ? { intern: true } : {}), // only in a logged-in visitor's lists
       };
     });
     return { key, list: { kind, title, note, total: rows.length, truncated: rows.length > FULL_LIST_MAX, letters, ...(related.length ? { related } : {}) } };
@@ -485,7 +534,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
   function ownerOf(variant) {
     if (!variantOwner.has(variant)) {
       let common = null;
-      for (const i of publicIndices) {
+      for (const i of indices) {
         const r = records[i];
         if (!(r.subjectVariants || []).includes(variant)) continue;
         const subs = new Set(r.keywordSubjects || []);
@@ -533,7 +582,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
     };
   }
 
-  const classifier = createClassifier({ records, publicIndices, dataDir, llms: createBatchPool(), fieldValues, embed });
+  const classifier = createClassifier({ records, scopeName: scope, dataDir, llms: createBatchPool(), fieldValues, embed, mask });
 
   // ---- tools -----------------------------------------------------------------
   const tools = {
@@ -651,7 +700,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       const cap = clampInt(limit, 30, GROUPS_MAX);
       const n = normalize(contains || "");
       const counts = new Map();
-      for (const i of publicIndices) {
+      for (const i of indices) {
         const r = records[i];
         let values = fieldValues(r, field);
         if (field === "subject" && subject_group) {
@@ -666,8 +715,9 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       return { feld: field, treffer_gesamt: sorted.length, werte: sorted.slice(0, cap).map(([wert, briefe]) => ({ wert, briefe })) };
     },
 
-    // ctx.editor: a logged-in THBW editor (server/editor.js) may start new
-    // archive-wide runs; for guests CLASSIFY_PUBLIC_MAX applies (classify.js).
+    // ctx.loggedIn: a visitor logged in to THBW (server/login.js) may have an
+    // archive-wide run offered for confirmation (it never starts here); for
+    // guests CLASSIFY_PUBLIC_MAX applies (classify.js).
     // Once a call in this answer met a running background job, further calls
     // learn nothing new before the answer: Qwen polled eight times in one
     // editor run (2026-11-21), spending the step limit and 2.5 minutes.
@@ -684,7 +734,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       if (!indices.length) return { error: "Der Filter trifft keinen Brief." };
       const out = await classifier.classify({
         criterion, labels, indices, group_by: group_by || "sender", min_letters: clampInt(min_letters, 5, 1000), sort_by,
-        ...(ctx.editor ? { maxNew: Infinity } : {}),
+        ...(ctx.loggedIn ? { maxNew: Infinity, confirm: true } : {}),
       });
       if (out.status === "laeuft") ctx.runningJob = out;
       return out;
@@ -717,7 +767,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
 
     read_letter({ id }) {
       const i = byId.get(String(id).trim());
-      if (i === undefined) return { error: `Brief ${id} ist nicht im öffentlichen Archiv.` };
+      if (i === undefined) return { error: scope === "all" ? `Brief ${id} ist nicht im Archiv.` : `Brief ${id} ist nicht im öffentlichen Archiv.` };
       const r = records[i];
       const ft = fulltextById.get(String(r.id));
       const volltext = ft?.volltext || r.volltext || null;
@@ -769,7 +819,7 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
       temperature: 0.2,
       max_tokens: 4096,
       messages,
-      tools: TOOLS,
+      tools: TOOLS_SCOPE,
       tool_choice: toolChoice,
       stream: true,
       stream_options: { include_usage: true },
@@ -826,15 +876,18 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
   // The streamed text is provisional: the returned answer is the one that
   // counts. opts.signal stops the loop: no model call starts after an abort,
   // a running one is cancelled, and a running tool is left to finish on its
-  // own (a classify_letters batch still fills its cache). opts.editor: the
-  // question comes from a logged-in THBW editor (the server decides that,
-  // never the browser); tools get it as their second argument.
-  async function run(question, history = [], { signal, onEvent, editor = false } = {}) {
-    const ctx = { editor: editor === true };
+  // own (a classify_letters batch still fills its cache). Whether the visitor
+  // is logged in is this agent's scope: the server picks the agent from the
+  // verified THBW login (server/login.js), never from the request body.
+  async function run(question, history = [], { signal, onEvent } = {}) {
+    const ctx = { loggedIn: scope === "all" };
     const id = randomUUID().slice(0, 8);
     const tag = `[agent ${id}]`;
     const emit = onEvent || (() => {});
-    const messages = [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: question }];
+    const messages = [{ role: "system", content: PROMPT }, ...history, { role: "user", content: question }];
+    // Archive-wide classify runs offered for the visitor's confirmation, one
+    // per cache (the largest offer for a cache covers the smaller ones).
+    const offers = new Map();
     const trace = [];
     const seenIds = new Set();
     // Complete result sets a tool was asked to show (full_list), one per
@@ -930,7 +983,31 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
             content: "Das Limit an Werkzeugschritten ist erreicht. Rufe keine Werkzeuge mehr auf und schreibe jetzt die Antwort auf Grundlage der bisherigen Ergebnisse; sage, was offen bleibt.",
           });
         }
-        const msg = await modelCall(exhausted ? "none" : "auto");
+        // After an ungrounded answer (below) the next call must use a tool.
+        const msg = await modelCall(exhausted ? "none" : ctx.groundedRetry && steps === 0 ? "required" : "auto");
+        // An answer written without any tool call that names letter numbers
+        // or states numbers goes back into the loop once, and the next call
+        // must use a tool: with a conversation history, Qwen (3.8 and 4)
+        // summarised "Brief 15238" without calling a single tool and invented
+        // its content, and Qwen4 answered "Welche Bibelstelle … am
+        // häufigsten?" with a table from a count_by call it never made
+        // (2026-12-09). Forcing a tool on every first call instead made it
+        // start a classify run on "Hallo".
+        if (!msg.tool_calls.length && !exhausted && steps === 0 && !ctx.groundedRetry) {
+          const unseen = extractCitedIds(msg.content).filter((x) => !seenIds.has(x));
+          if (unseen.length || looksSourced(msg.content)) {
+            ctx.groundedRetry = true;
+            console.log(`${tag} answer without a tool result states numbers${unseen.length ? ` (${unseen.join(", ")})` : ""}; asking for the tools first`);
+            messages.push({ role: "assistant", content: msg.content });
+            messages.push({
+              role: "user",
+              content: `Du hast ${unseen.length ? `Brief-Nummern (${unseen.join(", ")})` : "Zahlen oder Ergebnisse"} genannt, ohne ein Werkzeug aufzurufen. Ermittle sie jetzt mit den Werkzeugen (z.B. read_letter, count_by) und antworte erst dann, ausschließlich auf Grundlage der Werkzeugergebnisse. Erwähne diese Prüfung nicht.`,
+            });
+            shown = "";
+            emit({ type: "reset", text: "" });
+            continue;
+          }
+        }
         if (!msg.tool_calls.length || exhausted) {
           answer =
             msg.content ||
@@ -949,7 +1026,16 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
           tool_calls: msg.tool_calls.map((c, k) => ({ ...c, id: c.id || `call_${steps}_${k}` })),
           ...(msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
         });
-        for (const call of messages[messages.length - 1].tool_calls) {
+        const calls = messages[messages.length - 1].tool_calls;
+        for (const [k, call] of calls.entries()) {
+          if (k >= CALLS_PER_STEP) {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: JSON.stringify({ error: `Nicht ausgeführt: höchstens ${CALLS_PER_STEP} Werkzeugaufrufe pro Schritt (${calls.length} angefordert). Wähle die wichtigsten oder fasse sie zusammen (z.B. subject_any).` }),
+            });
+            continue;
+          }
           const name = call.function?.name;
           let args = {};
           let result;
@@ -989,6 +1075,8 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
             listKeys.add(full.key);
             lists.push(full.list);
           }
+          const offer = result?.[CONFIRM];
+          if (offer && !(offers.get(offer.key)?.briefe >= offer.briefe)) offers.set(offer.key, offer);
           let content = JSON.stringify(result);
           if (content.length > TOOL_RESULT_MAX_CHARS) {
             content = content.slice(0, TOOL_RESULT_MAX_CHARS) + ` …" (Ergebnis gekürzt; mit limit/offset oder engerem Filter erneut abfragen)`;
@@ -1065,12 +1153,15 @@ export async function createAgent({ records, publicIndices, dataDir, hybridSearc
 
     // Every agent run is logged (server/agentLog.js: AGENT_LOG, LOG_DIR):
     // after the 2026-09-04 demo nobody could reconstruct what had been asked.
-    log({ at: new Date().toISOString(), id, question, steps, usage, citationRetry, ...(aborted ? { aborted } : {}), cited, trace, answer });
+    log({ at: new Date().toISOString(), id, question, loggedIn: scope === "all", steps, usage, citationRetry, ...(aborted ? { aborted } : {}), cited, trace, answer });
 
-    return { id, answer, aborted, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources, lists };
+    // What the page needs for its "Auswertung starten" button; the id is the
+    // server's handle for start(), nothing else.
+    const confirm = [...offers.values()].map(({ id: offerId, briefe, minuten, kriterium, ergaenzung }) => ({ id: offerId, letters: briefe, minutes: minuten, criterion: kriterium, completes: ergaenzung }));
+    return { id, answer, aborted, trace, steps, usage, citationRetry, citedIds: cited, seenCount: seenIds.size, sources, lists, confirm };
   }
 
-  return { run, tools, TOOLS, jobs: classifier.jobs };
+  return { run, tools, TOOLS: TOOLS_SCOPE, scope, jobs: classifier.jobs, startClassify: classifier.start, classifyRate: classifier.rate };
 }
 
 function summarize(name, result) {
