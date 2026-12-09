@@ -1,284 +1,268 @@
-# Deployment: https://thbw.hadw-bw.de/chat
+# Deployment: https://thbw.hadw-bw.de/api/v1/chat/
 
-How the chatbot runs as a public service: one container on the ThBw host behind
-the existing nginx, a public-only data set on disk, and Netways Managed AI for
-every model call. Numbers marked "measured" were taken on 2026-11-13.
+How the chatbot runs on the THBW host: its own Node process (PM2) next to the
+THBW backend, reached through the backend's proxy under `/api/v1/chat/`, a full
+data set on disk, and Netways Managed AI for every model call. Numbers marked
+"measured" were taken on 2026-12-09 unless a date says otherwise.
 
 ## What runs where
 
 | Part | Where | Notes |
 |---|---|---|
-| `app` container | ThBw host, `127.0.0.1:5055` | `node server/server.js`, Node 24, non-root (uid 1000), image built from `Dockerfile` |
-| nginx | ThBw host | `location /chat/` from `deploy/nginx-chat.conf`; strips the `/chat` prefix |
-| Data set | host dir `THBW_DATA_ROOT`, mounted at `/data` | `releases/<UTC timestamp>/` plus the `current` symlink the server reads (`DATA_DIR=/data/current`) |
-| Agent log | host dir `THBW_LOG_DIR`, mounted at `/logs` | `agent-log.jsonl`, questions only by default |
-| Models | Netways Managed AI (Germany) | `Qwen/Qwen3.8-27B` (answers, agent loop, batch reads), `BAAI/bge-m3` (query vectors), `BAAI/bge-reranker-v2-m3` (rerank) |
+| Chatbot | THBW host, `127.0.0.1:5055`, PM2 app `thbw-chat` (`deploy/ecosystem.config.cjs`) | `node server/server.js`, Node 18.20 or later (the THBW server's Node; 24 works too), `NODE_ENV=production` |
+| THBW backend proxy and page | THBW backend (Express); the site's `/chat` page embeds `/api/v1/chat/` in an iframe | `/api/v1/chat/<rest>` → `http://127.0.0.1:5055/<rest>`, prefix stripped, mounted before the backend's token check; JSON bodies re-sent as JSON, `x-access-token` passed through |
+| nginx | THBW host, unchanged | already forwards `/api/` to the THBW backend; nothing to add |
+| Data set | `~/thbw-chat/data/releases/<UTC timestamp>/`, `~/thbw-chat/data/current` → the active one | a full build: every letter, offen and intern (about 375 MB) |
+| Logs | `~/thbw-chat/logs/` | `agent-log.jsonl` (anonymous usage statistics), `server.out.log` / `server.err.log` (PM2) |
+| Models | Netways Managed AI (Germany) | `Qwen/Qwen4-35B-A3B` (agent, classify), `BAAI/bge-m3` (query vectors), `BAAI/bge-reranker-v2-m3` (rerank) |
 
-No Ollama, no Python sidecar and no DeepSeek or Zhipu key on the server. The
-server process used 500 to 600 MB of memory on the public data set (measured
-footprint after an agent eval; corpus, letter and passage vectors are held in
-memory), so plan 1 GB for the container; each release takes about 280 MB of disk.
+No Docker, no root, no Ollama, no Python sidecar, no DeepSeek or Zhipu key on
+the server. The process holds the data set in memory; plan 1.5 GB
+(`max_memory_restart` in the PM2 file).
 
-The data set holds only letters with `sichtbar = offen`. Intern letters are not
-read from MongoDB by the public build, references to them inside public regests
-are masked (`Brief-ID nicht öffentlich`), and `scripts/checkPublicData.js`
-proves against MongoDB that no id, record or reference of a non-public letter is
-in a release. The server refuses to start (`PUBLIC_ONLY=1`) on a data dir that
-is not such a build.
+## Who sees what
 
-## First deployment
+Same boundary as the website (decided 2026-11-27):
 
-1. Copy the repository to the host (a `git clone` of the deployed commit) and
-   create the configuration:
+- **Logged in** on https://thbw.hadw-bw.de with any account that can log in
+  (Admin, Mitarbeiter, Hiwi, Gast; an `ausgeschieden` account cannot): the
+  chatbot searches all 36,721 letters, offen and intern, as the website shows
+  them to logged-in users. Answers may cite intern letters; their cards are
+  marked "intern" and link to `https://thbw.hadw-bw.de/brief/{id}`, which opens
+  for logged-in users. Intern letter text is sent to Netways for these answers.
+- **Guests**: the 22,812 `offen` letters only. References inside public
+  regests to other letters read "[Brief-ID nicht öffentlich]". The server
+  checks at every start that the guest scope holds no intern letter and no
+  reference to one, and does not start otherwise (`server/scope.js`).
+
+How the login is recognised: the website keeps its login token in the
+browser's localStorage (`token`); the chat page is on the same origin (also
+inside an iframe of the website), reads it and sends it as
+`x-access-token`. The chatbot asks the THBW backend
+(`GET {THBW_API_URL}/Mitarbeiter/{id}`) whether the token is valid and which
+role the account has now; no secret is shared. An expired token is not sent.
+Logging out on the website ends the login in the chatbot at once.
+
+The THBW site shows the chat at `/chat` as a same-origin
+`<iframe src="/api/v1/chat/">`; inside an iframe the page uses the light theme
+and leaves out its own site title and the "Zum Archiv" link.
+
+Archive-wide analyses (`classify_letters` over all regests): a logged-in
+visitor gets the number of regests and an estimated duration first and starts
+the run with the button "Auswertung starten"; nothing starts without that
+click. Criteria that are already evaluated answer at once. Guests cannot start
+archive-wide runs (a new criterion reads at most 300 regests).
+
+## First deployment (step by step, no root needed)
+
+Commands run as Daniel's user on the THBW host, in his home directory.
+
+1. **Node.** `node -v` must say v18.20 or later. If the host has an older
+   Node, install one for the user only (e.g. `nvm install 18`); no root needed.
+
+2. **Code and dependencies.**
 
    ```bash
-   cp .env.production.example .env.production   # fill in NETWAYS_API_KEY and MONGO_URI, check THBW_API_URL
-   chmod 600 .env.production
+   git clone https://github.com/mayankch5678/Theologenbriefwechsel-HADW.git ~/thbw-chat/app
+   cd ~/thbw-chat/app && git checkout <deployed commit>
+   npm ci --omit=dev
    ```
 
-2. Build the first data release. Embedding all 22,812 public letters through
-   Netways would take about 6 hours at the bge-m3 limit (below), so the first
-   release is built where a full development `data/` dir exists (its vectors are
-   reused) and then copied:
+3. **Keys and settings.** Copy the example and fill in the Netways key:
 
    ```bash
-   # on the development machine, repository root, MongoDB with the current dump
-   DATA_ROOT=/tmp/thbw-releases REUSE_FROM=data scripts/refresh-data.sh --no-activate
-   rsync -a /tmp/thbw-releases/releases/<timestamp> host:/srv/thbw-chat/data/releases/
+   cp .env.production.example .env
+   chmod 600 .env
+   nano .env      # NETWAYS_API_KEY=..., check THBW_API_URL and MONGO_URI
    ```
 
-   The script runs the same checks as every later refresh (step list below).
+   Variables to set (all others have working defaults, table below):
 
-3. On the host:
+   | Variable | Value |
+   |---|---|
+   | `NETWAYS_API_KEY` | the academy's Netways key (rotate the one used during development first) |
+   | `LLM_PROVIDER`, `LLM_BATCH_PROVIDER` | `netways-qwen4` |
+   | `EMBED_PROVIDER`, `RERANK_PROVIDER` | `netways` |
+   | `THBW_API_URL` | `http://127.0.0.1:8080/api/v1`, the THBW backend on this machine (its production port in `server/src/api/config/config.js`), so token checks never leave the host |
+   | `MONGO_URI` | the read-only MongoDB user of step 7 (only for data refreshes) |
+
+4. **Data.** The first release is copied from the development machine,
+   where it was built with the same script as every later refresh (it holds
+   intern letters: copy it only between academy machines):
 
    ```bash
-   export THBW_DATA_ROOT=/srv/thbw-chat/data THBW_LOG_DIR=/srv/thbw-chat/logs
-   sudo chown -R 1000:1000 "$THBW_DATA_ROOT" "$THBW_LOG_DIR"
-   APP_VERSION=$(git rev-parse --short HEAD) docker compose build
-   docker compose run --rm refresh --activate <timestamp>   # points current at it
-   docker compose up -d
-   curl -s 127.0.0.1:5055/api/health
+   mkdir -p ~/thbw-chat/data/releases ~/thbw-chat/logs
+   # on the development machine:
+   rsync -a ~/worktrees/thbw-data/full/releases/20261209T092454Z <host>:thbw-chat/data/releases/
+   # on the host:
+   ln -sfn releases/20261209T092454Z ~/thbw-chat/data/current
    ```
 
-   `THBW_DATA_ROOT`, `THBW_LOG_DIR` and `THBW_PORT` can also go into a `.env`
-   file next to `compose.yaml` (compose reads it for these variables).
+   Building on the host instead (`scripts/refresh-data.sh`, step 7) works too
+   once the read-only user exists; without an earlier release to reuse vectors
+   from, it embeds all 36,721 letters through Netways (bge-m3, about 120,000
+   tokens a minute measured: roughly an hour).
 
-4. nginx: paste `deploy/nginx-chat.conf` into the `server { }` block of
-   thbw.hadw-bw.de, then `sudo nginx -t && sudo systemctl reload nginx`.
-   Open https://thbw.hadw-bw.de/chat/ and check
-   `https://thbw.hadw-bw.de/chat/api/health`.
+5. **PM2.** If `pm2 -v` already works (the THBW backend may run under PM2),
+   use that. Otherwise install it for the user:
 
-The page uses relative URLs only (`api/agent/stream`, `api/health`, ...), so it
-works under `/chat/`; `/chat` without the slash redirects to `/chat/`.
+   ```bash
+   npm install -g --prefix ~/.local pm2 && export PATH=~/.local/bin:$PATH
+   cd ~/thbw-chat/app
+   pm2 start deploy/ecosystem.config.cjs
+   pm2 save
+   ```
 
-## Data refresh after a mongorestore
+   `pm2 logs thbw-chat` shows the start: it must end with "Guest scope
+   checked: 22812 offen letters …" and "running at http://127.0.0.1:5055".
+   Restart after a reboot without root: `crontab -e` and add
+   `@reboot cd ~/thbw-chat/app && ~/.local/bin/pm2 resurrect`.
+   Another port: `THBW_CHAT_PORT=5056 pm2 start …` (then the proxy's
+   `CHATBOT_URL` must say the same).
+
+6. **THBW backend.** Deploy the THBW backend commit with the `/api/v1/chat`
+   proxy (its `CHATBOT_URL` defaults to `http://127.0.0.1:5055`) and restart it
+   the usual way. Then check through the public site:
+
+   ```bash
+   curl -s https://thbw.hadw-bw.de/api/v1/chat/api/health
+   ```
+
+   `ok: true`, `letters` 36721, `scopes.public` 22812, `scopes.all` 36721,
+   `data.check.ok` true, `chatModel` `Qwen/Qwen4-35B-A3B`, `login.enabled`
+   true. Open https://thbw.hadw-bw.de/api/v1/chat/ once as a guest and once
+   logged in on the website: logged in, the top bar shows "Alle Briefe".
+
+7. **Read-only MongoDB user for refreshes** (Daniel, once, with the MongoDB
+   admin account):
+
+   ```js
+   // mongosh, as admin
+   use admin
+   db.createUser({ user: "chatbot_read", pwd: passwordPrompt(), roles: [{ role: "read", db: "letters" }] })
+   ```
+
+   In `.env`: `MONGO_URI=mongodb://chatbot_read:<password>@127.0.0.1:27017/?authSource=admin`.
+   The build scripts only read; this user cannot write even by mistake.
+
+## Data refresh after a database update
 
 ```bash
-docker compose run --rm refresh      # build, check, test, switch `current`
-docker compose restart app           # load the new release (about 10 s without service)
-curl -s 127.0.0.1:5055/api/health    # data.release = the new timestamp
+cd ~/thbw-chat/app
+DATA_ROOT=~/thbw-chat/data RESTART_CMD="pm2 restart thbw-chat" bash scripts/refresh-data.sh
 ```
 
-`scripts/refresh-data.sh` writes a complete new release and only then swaps the
-`current` symlink with one rename, so the running server never sees a half-built
-data dir:
+It writes a complete new release and only then switches `current` with one
+rename, restarts the chatbot, waits for `/api/health` to report the new
+release and rolls back if it does not come up:
 
-1. corpus from MongoDB, `offen` letters only (`PUBLIC_ONLY=1 build:corpus`)
-2. letter vectors: every unchanged text keeps its vector from the active release;
-   only new or changed letters go to Netways
-3. passage vectors (transcriptions, commentary), same reuse
-4. classify caches, regest findings and place names carried over for unchanged
-   letters (`scripts/carryOver.js`)
-5. top-ups for what is new: place names, regest check, and every cached
-   classify criterion (`scripts/topUpClassify.js`); `TOP_UP=0` skips them
-6. `scripts/checkPublicData.js` against MongoDB: fails on any id, record or
-   reference of a non-public letter
-7. fresh gold sets (into a temp dir, deleted afterwards: they list intern ids)
-   and the retrieval eval on a test server on the new release; a hard-assertion
-   failure stops the refresh
-8. switch `current`; with `RESTART_CMD` set (no Docker: `RESTART_CMD="systemctl
-   restart thbw-chat"`) also restart, wait for `/api/health` to report the
-   release and roll back to the previous one if it does not come up; keep the
-   newest `KEEP_RELEASES` (3) besides the active one
+1. corpus from MongoDB, all letters (read-only)
+2. letter vectors: every unchanged text keeps its vector from the active
+   release; only new or changed letters go to Netways
+3. passage vectors (transcriptions, commentary of all letters), same reuse
+4. classify caches per scope (`classify/public/` for guests,
+   `classify/all/` for logged-in visitors), regest findings and place names
+   carried over for unchanged letters (`scripts/carryOver.js`)
+5. top-ups for what is new: place names, regest check, every cached
+   classify criterion in both scopes (`scripts/topUpClassify.js`); the first
+   refresh after the 2026-12-09 release reads the about 1,515 intern regests
+   per criterion for the logged-in caches (5 criteria, about 4 minutes on
+   Qwen4); `TOP_UP=0` skips this step
+6. `scripts/checkData.js` against MongoDB: every letter's visibility matches
+   the database, and the guest scope holds no intern letter and no reference
+   to one; any finding stops the refresh
+7. fresh gold sets (into a temp dir, deleted afterwards) and the retrieval
+   eval on a test server on the new release; a hard-assertion failure stops
+   the refresh
+8. switch `current`, restart, verify, keep the newest `KEEP_RELEASES` (3)
+   besides the active one
 
 A failed step leaves `current` untouched. Rollback by hand:
-`docker compose run --rm refresh --activate <older timestamp>`, then restart.
-The `refresh` service uses the host network, so `MONGO_URI=mongodb://127.0.0.1:27017`
-reaches a MongoDB on the host; a refresh can also run on another machine with
-`--no-activate` and the release be copied over as in the first deployment.
-
-A refresh without new letters took 2.5 minutes (measured, run natively: steps 1
-to 6 one minute, the eval in step 7 the rest). Embedding runs at about 0.4
-letters/s on Netways, so 1,000 new letters add about 40 minutes to step 2.
+`DATA_ROOT=~/thbw-chat/data RESTART_CMD="pm2 restart thbw-chat" bash scripts/refresh-data.sh --activate <older timestamp>`.
+Measured on the development machine (2026-12-09, Node 18, `TOP_UP=0`): the
+first full build, reusing all vectors of the earlier data, took 3 minutes;
+embedding the 1,589 passages of intern transcriptions it added took about 30
+seconds on Netways.
 
 ## Configuration
 
-`.env.production.example` is the production file. All variables:
+`.env.production.example` is the production file (copied to `.env`);
+`deploy/ecosystem.config.cjs` sets `NODE_ENV=production`, `HOST`, `PORT`,
+`DATA_DIR` and `LOG_DIR`.
 
 | Variable | Production | Meaning |
 |---|---|---|
-| `NODE_ENV` | `production` | turns on the defaults below marked (P) |
-| `PUBLIC_ONLY` | `1` | server: refuse a data dir that is not a public-only build; scripts: read only `offen` letters |
-| `DATA_DIR` | `/data/current` (compose) | data dir; default `data/` |
-| `LOG_DIR` | `/logs` (compose) | where `agent-log.jsonl` goes; default `DATA_DIR` |
+| `NODE_ENV` | `production` (PM2 file) | production defaults: question-only usage log, the guests' classify cap, no CORS |
+| `HOST` / `PORT` | `127.0.0.1` / `5055` (PM2 file) | where the server listens; `THBW_CHAT_PORT` changes the port in the PM2 file |
+| `DATA_DIR` | `~/thbw-chat/data/current` (PM2 file) | the active release; must be a full build (the server refuses a public-only one) |
+| `LOG_DIR` | `~/thbw-chat/logs` (PM2 file) | where `agent-log.jsonl` goes |
 | `NETWAYS_API_KEY` | required | the only key on the server |
-| `LLM_PROVIDER` / `LLM_BATCH_PROVIDER` | `netways` | chat and batch model (`server/llm.js`); the server warns in production when either is not Netways |
-| `LLM_THINKING` | `disabled` | Qwen thinking in the agent loop |
-| `EMBED_PROVIDER` | `netways` | query vectors (and index builds) |
-| `RERANK_PROVIDER` | `netways` | `sidecar` (default, rerank/server.py), `netways` or `off` |
+| `LLM_PROVIDER` / `LLM_BATCH_PROVIDER` | `netways-qwen4` | agent and classify model (`server/llm.js`); `netways` = Qwen3.8-27B |
+| `LLM_THINKING` | `disabled` | Qwen thinking in the agent loop (Qwen4 thinks unless told not to) |
+| `EMBED_PROVIDER` / `RERANK_PROVIDER` | `netways` | query vectors and rerank |
 | `RERANK_MIN` | `0.3` | rerank threshold for embedding-only extras |
-| `TRUST_PROXY` | `loopback,uniquelocal` | addresses whose `X-Forwarded-Proto` is believed (Secure flag of the device cookie); unset = ignore it |
-| `THBW_API_URL` | `https://thbw.hadw-bw.de/api/v1` | THBW API that checks editors' login tokens (editor mode, below); unset = off, every visitor a guest |
-| `EDITOR_ROLES` | `Admin,Mitarbeiter,Hiwi` | THBW roles that count as editors |
-| `RATE_LIMIT_QUESTIONS` | 20 (P) | questions per device per window; 0 = off (development default); editors exempt |
-| `RATE_LIMIT_RETRIEVE` | 60 (P) | `/api/retrieve` calls per device per window |
-| `RATE_LIMIT_WINDOW_MIN` | 10 | window in minutes |
-| `AGENT_MAX_CONCURRENT` | 4 | agent requests open at once, all clients |
+| `THBW_API_URL` | `http://127.0.0.1:8080/api/v1` | THBW backend that checks login tokens; unset = everybody is a guest |
+| `LOGIN_ROLES` | `Admin,Mitarbeiter,Hiwi,Gast` (default) | THBW roles that count as logged in |
+| `BASE_PATH` | `/api/v1/chat` (default) | only matters if a proxy keeps the prefix; the THBW proxy strips it |
+| `AGENT_MAX_CONCURRENT` | 4 | questions answered at once, all visitors together; more get 429 "busy" |
 | `MAX_MESSAGE_CHARS` | 2000 | longest question; longer ones get 413 |
-| `MAX_HISTORY_ENTRIES` / `MAX_HISTORY_ENTRY_CHARS` | 12 / 4000 | history is trimmed to this before the handlers |
+| `MAX_HISTORY_ENTRIES` / `MAX_HISTORY_ENTRY_CHARS` | 12 / 4000 | history is trimmed to this |
 | `BODY_LIMIT` | `512kb` | largest request body |
-| `CLASSIFY_PUBLIC_MAX` | 300 (P) | a guest's classify call that would read more uncached regests is refused; `off` lifts it; editors have no cap |
-| `AGENT_LOG` | `questions` (P) | `off`, `questions` or `full` (development default) |
-| `MONGO_URI` | for refreshes | MongoDB with the restored `letters` database |
-| `APP_VERSION` | build arg | shown in `/api/health` |
+| `CLASSIFY_PUBLIC_MAX` | 300 | a guest's new criterion may read at most this many uncached regests |
+| `CLASSIFY_RATE` | unset | letters per second for the time estimate; default: the last measured run (`classify/throughput.json`), else 35 for Qwen4 |
+| `AGENT_LOG` | `questions` | `questions` (usage statistics), `full` (development) or `off` |
+| `MONGO_URI` | read-only user | for refreshes only |
+| `APP_VERSION` | optional | shown in `/api/health` |
 
-Over a limit the API answers with JSON the page shows as is:
-`429 {"error": "Zu viele Anfragen in kurzer Zeit (höchstens 20 in 10 Minuten). Bitte versuchen Sie es in etwa 10 Minuten erneut.", "code": "rate_limited", "retryAfter": 600}`
-(`Retry-After` header too); `code: "busy"` when all agent slots are taken;
-413 `message_too_long` / `too_large`; 400 `bad_json`; 403 `device_required`
-for a question without a valid device cookie (the page then sends it again
-once with the cookie it just got; a script without cookies always gets 403).
+There is no question limit per visitor and no cookie (decided 2026-12-09).
 
-## Question limit per device
+## Monitoring and usage statistics
 
-Questions are counted per browser, not per IP address (the institute's staff
-share addresses). A browser's first question is answered 403
-`device_required` together with the cookie `thbw_device`, and the page sends
-the question again at once. The cookie holds a random id and an HMAC of it
-(key generated at each start, so a restart resets ids and counts together);
-it is a session cookie, `HttpOnly`, `SameSite=Strict`, path `/chat/`, and
-`Secure` once `TRUST_PROXY` lets the app see the HTTPS of nginx. Counts live in
-memory for the window (10 minutes) and are never written. A new browser, a
-private window or deleted cookies make a new device; a script that keeps
-cookies can do the same, so the ceiling against floods is
-`AGENT_MAX_CONCURRENT` (4 runs at once). Requests without a valid cookie are
-refused, never served from a shared budget. With `RATE_LIMIT_QUESTIONS=0` (the
-refresh script's eval) no cookie is needed.
+`GET /api/v1/chat/api/health` costs no model call and answers once the data is
+loaded. Alert when it does not answer or `ok` is not true. Useful fields:
+`data.release`, `data.check.ok`, `scopes`, `guestCheck`,
+`limits.questionsAtOnce`, `limits.rejected`, `login` (`errors` > 0: the THBW
+backend was not reachable or answered unexpectedly), `chatModel`, `node`,
+`uptimeS`.
 
-## Editor mode
-
-Editors are the THBW website's own accounts; visitors never log in to the
-chatbot. An editor logged in on https://thbw.hadw-bw.de (THBW role Admin,
-Mitarbeiter or Hiwi, `EDITOR_ROLES`) gets in the chatbot: new archive-wide
-`classify_letters` runs (no `CLASSIFY_PUBLIC_MAX`) and no question limit. The
-data stays public-only. Gast accounts can log in to THBW but count as guests.
-New editor accounts are created in THBW as before (Mitarbeiter form); the
-chatbot needs no account list.
-
-How it works: the THBW client keeps its login token in `localStorage`
-(`token`, set on login, removed on logout). The chatbot page is on the same
-origin, reads it and sends it as `x-access-token`. The server checks it with
-`GET {THBW_API_URL}/Mitarbeiter/{id from the token}`: THBW verifies every token
-before any route and answers 402 for a bad signature or an expired token; a
-valid one returns the current account, so the current role counts. The same
-request with an altered signature must be refused, otherwise the check fails
-closed (THBW would no longer be verifying tokens). No JWT secret is shared;
-results are cached for 5 minutes per token (as a hash). Logout on the website
-removes the token, which ends editor mode in the chatbot (open tabs drop the
-"Redaktionsmodus" badge at once). If the THBW API cannot be reached, editors
-are guests until it can.
-
-The app container must reach `THBW_API_URL`. The public URL
-`https://thbw.hadw-bw.de/api/v1` works if the host can reach its own public
-name; otherwise use the THBW server on the host, e.g.
-`http://host.docker.internal:8080/api/v1` with
-`extra_hosts: ["host.docker.internal:host-gateway"]` on the `app` service.
-`/chat/api/health` shows `editorMode` (`enabled`, `roles`, counts of editors,
-refusals and errors since start).
-
-## Monitoring
-
-`GET /chat/api/health` costs no model call and answers only once the indexes
-are loaded; the container's `HEALTHCHECK` uses it. Alert when it does not answer
-or `ok` is not true. Useful fields: `data.release` (which data set is live),
-`data.publicCheck.ok`, `letters` (22,812 on the 2026-11-13 dump), `rerank`,
-`limits.agentRuns.active`, `limits.rejected` (rate, device, busy, size since
-start), `limits.devices` (devices with questions in the window), `editorMode`
-(`errors` > 0: the THBW API was not reachable or answered unexpectedly),
-`version`, `uptimeS`.
+`npm run stats` summarises `agent-log.jsonl` for the project lead: questions
+per week and day, logged-in vs guest, tool use, the letters cited most often
+(`-- --days=30`, `-- --json`, `-- --file=<rotated log>`).
 
 ## Privacy
 
-- Leaves the server: each question, the conversation turns sent with it, and the
-  public letters retrieved for it, to Netways (Germany). Nothing else.
-- Stored: with `AGENT_LOG=questions`, each agent question with its time, a
-  random run id, the number of steps, the tools used, how many letters were
-  cited and whether the visitor stopped the run. No answer, no IP address, no
-  user agent, no cookie. `full` adds tool traces and answers.
-- Cookie `thbw_device` (question limit per device, above): a random id with
-  no other content, set only when a browser asks its first question, session
-  cookie, only for `/chat/`. The server keeps the id with the times of its
-  questions in memory for at most the window (10 minutes) and never writes
-  it. Assessment for the privacy notice: it serves only to protect the
-  chatbot the visitor is using from overload, which the DSK guidance on
-  § 25 TDDDG counts towards the requested service (OH Digitale Dienste,
-  Version 1.2, Rn. 74, 83); it carries a unique id, which the same guidance
-  asks to keep to the minimum (Rn. 81). We expect no consent to be needed
-  (§ 25 Abs. 2 Nr. 2 TDDDG); the academy's data protection officer should
-  confirm this before the notice is published.
-- Editor mode: for a visitor logged in on the THBW website the page reads
-  the THBW login token from `localStorage` and sends it to the chatbot server,
-  which passes it to the THBW API once every 5 minutes and keeps only a hash of
-  it with the editor's name and role in memory. Nothing of it is logged. For
-  guests nothing is read or sent.
+- Leaves the server: each question, the conversation turns sent with it, and
+  the letters retrieved for it, to Netways (Germany). For logged-in visitors
+  this includes intern letters (decided 2026-11-27).
+- Stored (`AGENT_LOG=questions`): per question the question text, the time,
+  whether the visitor was logged in, the tool steps and tools used, the cited
+  letter numbers, whether the visitor stopped the run. No answer, no account
+  id or name, no IP address, no user agent, no run id.
+- Nothing is stored in the browser by the chatbot except the visitor's own
+  conversations in localStorage; no cookie is set.
+- For a logged-in visitor the page sends the THBW login token to the chatbot,
+  which asks the THBW backend on the same machine about it at most every 5
+  minutes and keeps only a hash with the account name and role in memory.
+  Nothing of it is logged.
 - nginx itself logs client IPs in its access log; that is the host's existing
-  logging and belongs in the same privacy notice.
-- Retention of `agent-log.jsonl`: logrotate on the host, for example
+  logging.
+- Retention of `agent-log.jsonl`: logrotate if available, or move it away
+  monthly (`npm run stats -- --file=<old file>` still reads it).
 
-  ```
-  /srv/thbw-chat/logs/agent-log.jsonl {
-      monthly
-      rotate 6
-      compress
-      missingok
-      copytruncate
-  }
-  ```
+## Model choice and Netways limits (measured 2026-12-09)
 
-## Netways account limits (measured 2026-11-13)
-
-| Model | Limit seen | Effect |
+| | Qwen4-35B-A3B (production) | Qwen3.8-27B |
 |---|---|---|
-| Qwen3.8-27B | about 33,000 prompt tokens within a minute, then 429 until the minute is over | one agent step sends 8,000 to 30,000 tokens, so a run of three or more steps waits for the next minute; a 250-letter classify took 145 s; two visitors at once slow each other down |
-| bge-m3 | about 10,000 tokens a minute | queries are fine; re-embedding: 0.4 letters/s, a full archive about 6 h |
-| bge-reranker-v2-m3 | no 429 at 130,000 tokens in 90 s | no constraint seen |
+| Rate limit | none reached: 2.77 million prompt tokens in 80 s (6 requests at once) and 42,000 completion tokens a minute without a 429 | 429 "Configured rate limit reached" after 68,000 prompt tokens in 5 s; 151,000 accepted in 70 s |
+| classify_letters | 41 letters/s over 2,000 regests (8 requests at once): the whole logged-in archive (19,607 regests) in about 8 minutes | 0.14 letters/s, 208 of 300 letters failed after 25 retries each while another process used the same Netways account |
+| Thinking | on by default; `chat_template_kwargs.enable_thinking=false` turns it off (`LLM_THINKING=disabled`) | same switch |
 
-Non-streaming chat requests wait out a 429 for up to 90 s (`server/llm.js`), the
-streaming agent loop waits in its own retries and tells the visitor so, and batch
-jobs wait them out too, so the service slows down instead of failing. Raising the
-Qwen limit in the Netways portal (Global Rate Limits) to a few hundred thousand
-tokens a minute removes the waiting.
+Agent eval results: README.md (Evaluation).
 
-## Agent quality on Netways (agent eval, 2026-11-13)
+## Docker (optional)
 
-`npm run eval:agent` on the public-only data with Netways query vectors and
-rerank: Qwen3.8-27B without thinking passed all 16 checks (DeepSeek V4.1 Flash on
-the same code: 13 of 16), with the same citation precision on the gold questions
-(96% Heidelberg, 100% Olevian) and fewer tool steps, but 85 s per question on
-average instead of 12 s, because each question waits for the rate window above.
-With thinking on, 4 of the first 9 answers came back empty (the reasoning used
-the 4,096-token budget of the final call), so production keeps
-`LLM_THINKING=disabled`. README.md (Evaluation) has the table.
-
-## Without Docker
-
-Node 24, the repository, `npm ci --omit=dev`, then the same variables (for
-example in a systemd unit with `EnvironmentFile=`):
-
-```bash
-NODE_ENV=production PUBLIC_ONLY=1 DATA_DIR=/srv/thbw-chat/data/current LOG_DIR=/srv/thbw-chat/logs \
-  TRUST_PROXY=loopback node server/server.js
-```
-
-and `RESTART_CMD="systemctl restart thbw-chat" DATA_ROOT=/srv/thbw-chat/data scripts/refresh-data.sh`
-for refreshes.
+`Dockerfile`, `compose.yaml` and `deploy/nginx-chat.conf` are kept for a host
+that runs containers. They are not the production path: the live site serves
+the chatbot through the THBW backend's proxy, and the PM2 process above needs
+no root. With Docker, set `HOST=0.0.0.0` (the image does), mount a full data
+release at `/data` and point the THBW proxy's `CHATBOT_URL` at the container.

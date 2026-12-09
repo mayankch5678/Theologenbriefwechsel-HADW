@@ -5,32 +5,33 @@ from the Heidelberger Akademie der Wissenschaften.
 
 Standalone: it lives entirely outside the original `ThBw/` and `dataset/` code,
 touches nothing in those directories, and only *reads* from the restored MongoDB
-`letters` database. It is prepared to run as a public service at
-https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
-(see Deployment and `Docs/DEPLOYMENT.md`).
+`letters` database. It is prepared to run at
+https://thbw.hadw-bw.de/api/v1/chat/ next to the THBW backend: visitors logged
+in on the website search all letters, guests the public ones, and every model
+call goes to Netways Managed AI (see Deployment and `Docs/DEPLOYMENT.md`).
 
-## Status (2026-11-13)
+## Status (2026-12-09)
 
 - All of Daniel Degen's test questions are answered by the agent: the six of
   2026-09-04, question 7 (emotions: Schlagworte vs. Regest) and the "schärfste
   Polemik" question. Their full-archive `classify_letters` runs are cached
-  locally under `data/classify/` (see Agent).
+  per scope under `classify/public/` and `classify/all/` (see Agent).
 - The chatbot was presented at the 2026-10-01 conference with the recording in
   `Demo/`.
 - The chat UI sends every question to the agent and streams the run: one input
   box, research steps as they happen, the answer token by token, a Stop
   button, conversations kept in the browser, cited letters as cards (see Chat
-  UI and streaming). It runs under a sub-path such as `/chat/`.
-- Deployment is prepared: a public-only data build (`PUBLIC_ONLY=1`) checked
-  against MongoDB, Netways for generation, embeddings and rerank, abuse limits,
-  a cap on new archive-wide classify runs, configurable logging, a Docker image,
-  an nginx snippet for `/chat` and a data refresh script. Before going live:
-  rotate the keys, and raise the Netways Qwen limit (about 33,000 tokens a
-  minute, measured 2026-11-13; Deployment below).
-- Decided with Daniel Degen (2026-11): editors logged in on the THBW website
-  get an editor mode, the question limit counts per device instead of per IP
-  address, and "Welche Briefe erwähnen X?" takes the term literally and shows
-  the complete list (branch `admin-device-lists`, 2026-11-21).
+  UI and streaming).
+- Go-live decisions of 2026-11-27 and 2026-12-09 (branch `launch`): every THBW
+  account that can log in (Admin, Mitarbeiter, Hiwi, Gast) searches all letters,
+  offen and intern, as on the website; guests the `offen` ones; both over one
+  full data set. Archive-wide `classify_letters` runs start only after the
+  visitor confirms them (letters and estimated time shown first). No cookie, no
+  question limit; an anonymous usage log with `npm run stats`. Runs on Node
+  18.20 (the THBW server) and 24. Production model Netways
+  `Qwen/Qwen4-35B-A3B`. Served under `/api/v1/chat/` through the THBW backend's
+  proxy; PM2 instead of Docker. Before going live: rotate the keys, deploy the
+  THBW proxy (`Docs/DEPLOYMENT.md`).
 
 ## What it does
 
@@ -51,12 +52,12 @@ https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
 | Component | Tool |
 |---|---|
 | Embeddings | `bge-m3` from local Ollama (default) or Netways `BAAI/bge-m3` (`EMBED_PROVIDER=netways`), for query vectors and index builds alike; the two give the same vectors (cosine >= 0.9998 on stored letters), so either can reuse the other's index (`server/embed.js`) |
-| Generation | DeepSeek V4.1 Flash `deepseek-flash` (default; thinking off), Zhipu `glm-5.3-flash`, or Netways Managed AI (`netways`: `Qwen/Qwen3.8-27B`; `netways-gptoss`: `openai/gpt-oss-20b`) — `server/llm.js`, `LLM_PROVIDER` / `LLM_BATCH_PROVIDER` |
-| Batch jobs | every provider with a key joins the pool (`netways-gptoss` excluded, it shares the Netways limit); `LLM_BATCH_PROVIDER` pins one |
+| Generation | DeepSeek V4.1 Flash `deepseek-flash` (default in development; thinking off), Zhipu `glm-5.3-flash`, or Netways Managed AI (`netways-qwen4`: `Qwen/Qwen4-35B-A3B`, production; `netways`: `Qwen/Qwen3.8-27B`; `netways-gptoss`: `openai/gpt-oss-20b`) — `server/llm.js`, `LLM_PROVIDER` / `LLM_BATCH_PROVIDER` |
+| Batch jobs | every provider with a key joins the pool (one Netways model: `netways`; the others share the account); `LLM_BATCH_PROVIDER` pins one |
 | Search index | Flat binary (`embeddings.bin`), brute-force cosine |
 | Rerank | `BAAI/bge-reranker-v2-m3` cross-encoder (optional): local sidecar (`RERANK_PROVIDER=sidecar`, default) or Netways (`RERANK_PROVIDER=netways`; scores within 0.001 of the sidecar) — `server/rerank.js` |
-| Server | Express.js, port 5055; abuse limits in `server/abuse.js` |
-| Deployment | Docker image (`Dockerfile`, `compose.yaml`), nginx `location /chat/` (`deploy/nginx-chat.conf`), `scripts/refresh-data.sh` |
+| Server | Express.js, `127.0.0.1:5055`, Node >= 18.20; login check `server/login.js`, scopes `server/scope.js`, concurrency cap `server/abuse.js` |
+| Deployment | PM2 (`deploy/ecosystem.config.cjs`) behind the THBW backend's `/api/v1/chat/` proxy, `scripts/refresh-data.sh`; Docker files kept as an option |
 | Data source | MongoDB (`letters` database, read-only) |
 
 ## Data reality check (verified against the local MongoDB 2026-11-13)
@@ -73,18 +74,19 @@ https://thbw.hadw-bw.de/chat with public letters only and Netways Managed AI
 - Every letter has a stable citation URL (`https://thbw.hadw-bw.de/brief/{id}`)
   and a CMIF/TEI XML snippet with sourced person/place/date references, used here
   as the traceability mechanism.
-- A development build has both `offen` (22,812) and `intern` (13,909) records in
-  the corpus file; retrieval only ever serves `offen`. A public build
-  (`PUBLIC_ONLY=1`) reads only the `offen` ones from MongoDB, and the 129
-  references to non-public letters inside public regests and commentary (114
-  letters, 2026-11-13) are masked as `Brief-ID nicht öffentlich`.
+- The data set holds both `offen` (22,812) and `intern` (13,909) letters.
+  Logged-in visitors search all of them; guests only the `offen` ones, with
+  references to non-public letters inside public regests and commentary (129 in
+  114 letters, 2026-11-13) masked as `Brief-ID nicht öffentlich` at load time
+  (`server/scope.js`).
 
 ## Setup
 
 Prerequisites: MongoDB with the restored `letters` database (only for
 `build:corpus` and `build:gold`), Ollama with `bge-m3` (for index builds, and for
-query embeddings unless `EMBED_PROVIDER=netways`), Node >= 20.12 (the repo pins
-24 via `.node-version`), and `uv` for the optional rerank sidecar.
+query embeddings unless `EMBED_PROVIDER=netways`), Node >= 18.20 (the repo pins
+24 via `.node-version`; production runs on the THBW server's Node 18), and `uv`
+for the optional rerank sidecar.
 
 ```bash
 npm install
@@ -108,16 +110,17 @@ npm run build:index
 npm start
 ```
 
-Then open http://localhost:5055 (the same page is served at
-http://localhost:5055/chat/, see Chat UI and streaming).
+Then open http://127.0.0.1:5055 (the same page is served at
+http://127.0.0.1:5055/api/v1/chat/, see Chat UI and streaming).
 
 `build:corpus` writes `data/corpus.jsonl` + `data/fulltext.jsonl` (read-only against
 MongoDB). `build:index` embeds the corpus into `data/embeddings.bin` and records
 `sha1(text)` per row in `embeddings.keys.json`: a rebuild keeps the vector of every
 letter whose text it has seen before, in this data dir or in `EMBED_REUSE_FROM`
 (comma-separated data dirs), and embeds only new or changed texts; an interrupted
-run resumes. A full run takes ~30 min at ~20 letters/s via Ollama on an M1 Pro, and
-about 6 h via Netways (`EMBED_PROVIDER=netways`, limited to ~10,000 tokens a minute).
+run resumes. A full run takes ~30 min at ~20 letters/s via Ollama on an M1 Pro; via
+Netways (`EMBED_PROVIDER=netways`) the limit was about 10,000 tokens a minute on
+2026-11-13 and about 120,000 on 2026-12-09.
 `DATA_DIR` (absolute, or relative to the repo root) moves everything the scripts and
 the server read and write to another directory.
 
@@ -167,21 +170,22 @@ cited most with the Eucharist" — because no top-K sample stands in for the
 whole archive. The agent (`server/agent.js`) answers every question from the
 UI (`POST /api/agent/stream`, below) and `POST /api/agent` (same body as
 `/api/chat`, one JSON response; used by the eval). The model drives
-deterministic tools over the same public indexes and decides the next step
-itself:
+deterministic tools over the indexes of the visitor's scope (all letters
+when logged in, `offen` for guests; one agent per scope) and decides the next
+step itself:
 
 | Tool | What it does |
 |---|---|
 | `search_letters` | the hybrid retrieval above, as a tool |
-| `filter_letters` | metadata filter over the whole public archive (sender, recipient, years, places, subject, subject category, female sender, regest contains, `mentions` …); `full_list` hands the complete result to the page |
+| `filter_letters` | metadata filter over the whole archive of the scope (sender, recipient, years, places, subject, subject category, female sender, regest contains, `mentions` …); `full_list` hands the complete result to the page |
 | `count_by` | group-by count over the archive or a filtered subset (e.g. subjects of category *Ereignis*) |
 | `list_values` | exact spellings of subjects / names / places with letter counts |
-| `classify_letters` | reads every regest in scope with a criterion and labels the agent defines at question time, quote required, aggregated per author; cached; large scopes run as a background job (`server/classify.js`) |
+| `classify_letters` | reads every regest in scope with a criterion and labels the agent defines at question time, quote required, aggregated per author; cached per scope; a set larger than 300 regests runs as a background job, and for a logged-in visitor only after the confirm button (`server/classify.js`) |
 | `regest_issues` | findings of the offline regest quality check (see below) |
 | `read_letter` | one letter in full: metadata, regest, tags with category, commentary, transcription |
 
-Guard rails are the same as `/api/chat`: tools only ever see `offen` letters,
-and an answer may cite only ids that some tool result contained (one
+Guard rails are the same as `/api/chat`: a guest's tools only ever see `offen`
+letters, and an answer may cite only ids that some tool result contained (one
 corrective retry). The response carries the tool trace (`agent.trace`, each
 step with a German label, result summary and duration), shown in the UI as
 "Rechercheschritte"; every run is logged to `agent-log.jsonl` in `LOG_DIR`
@@ -221,8 +225,14 @@ result tells the model to narrow the scope with a filter or to say that this
 archive-wide analysis is not available publicly. Cached criteria answer as
 before, also when reworded; a cache that covers at least 90% of the scope
 answers with the missing letters stated. `CLASSIFY_PUBLIC_MAX=off` lifts the
-cap (development); a logged-in THBW editor has no cap (Editor mode, below);
-`scripts/topUpClassify.js` fills the caches offline after a data refresh.
+cap (development). A logged-in visitor has no cap but a confirmation: a call
+that would start a background job returns `bestaetigung_noetig` with the number
+of regests and an estimate from the measured throughput (or, when the cache
+already covers 90%, answers from it and offers the rest); the answer carries
+`confirm: [{id, letters, minutes, criterion}]`, the page shows "Auswertung
+starten", and `POST api/classify/start {id}` (logged in only) starts it. The
+model never starts one. `scripts/topUpClassify.js` fills the caches of both
+scopes offline after a data refresh.
 
 The system prompt fixes the exact criterion and labels for four archive-wide
 questions, so their cached runs are reused reliably (in the public service the
@@ -297,7 +307,7 @@ one `data: {json}` line per event:
 | `delta` | answer text as it is generated |
 | `reset` | replace the text shown so far (`reason:"citation"` when the citation guard rewrites the answer) |
 | `wait` | a model call is retried after a pause (`reason:"rate_limit"` on a 429: waits of 3, 8 and 15 s) |
-| `done` | the final answer, `sources`, `lists` (complete result sets, below) and the `agent` object of `/api/agent` (trace, citedIds, usage, jobs) |
+| `done` | the final answer, `sources`, `lists` (complete result sets, below), `confirm` (archive-wide runs offered to a logged-in visitor) and the `agent` object of `/api/agent` (trace, citedIds, usage, jobs) |
 | `error` | the run failed; message in German |
 
 Every model call of the loop streams, because only its output shows whether it
@@ -358,25 +368,32 @@ term (Gicht, Handgicht, Komet von 1577 …) whose regest does not repeat it. One
 tool step instead of two or three; 5 to 6 s on a fresh Netways minute, about
 60 s when the previous question used it up (before: 64 to 83 s).
 
-**Editor mode on the page.** The page reads the THBW login token
-(`localStorage.token`, same origin) and sends it as `x-access-token`;
-`GET api/session` says whether it belongs to an editor. An editor sees a
-"Redaktionsmodus" badge in the top bar and "Angemeldet als … ·
-Redaktionsmodus" in the sidebar; a guest, where editor mode is configured, a
-discreet "Für Redaktion: auf der THBW-Seite anmelden". Logout on the website
-removes the token and ends the mode, in open tabs too (storage event). A
-browser's first question is answered 403 `device_required` with the device
-cookie; the page sends it again at once (`Docs/DEPLOYMENT.md`, Question limit
-per device).
+**Embedded in the THBW site.** The THBW site shows the chat at `/chat` inside
+its own header and footer as a same-origin `<iframe src="/api/v1/chat/">`.
+Inside an iframe (`window.self !== window.top`) the page switches to embedded
+mode: always the light theme, no site title in the sidebar and no "Zum Archiv"
+link; the login link opens in the whole window (`target="_top"`).
 
-**Sub-path.** The page uses relative URLs only. The server routes requests
-under `BASE_PATH` (default `/chat`) as if they came to the root and
-redirects `/chat` to `/chat/`, so nginx may forward the prefix or strip it:
+**Login on the page.** The page reads the THBW login token
+(`localStorage.token`, same origin, also inside an iframe of the website),
+drops it when it has expired, and sends it as `x-access-token`;
+`GET api/session` answers `{login, user}`. A logged-in visitor sees an "Alle
+Briefe" pill in the top bar (hidden at 860 px and below), "Angemeldet als … ·
+gesamtes Archiv einschließlich nicht öffentlicher Briefe" in the sidebar, an
+"intern" tag on cards and list rows of non-public letters, and welcome text and
+footer naming the whole archive; a guest, where login is configured, a discreet link to the
+THBW login. Logout on the website removes the token and ends the login, in open
+tabs too (storage event). No cookie is set.
 
-```nginx
-location /chat/ { proxy_pass http://127.0.0.1:5055; }    # prefix kept
-location /chat/ { proxy_pass http://127.0.0.1:5055/; }   # prefix stripped
-```
+**Sub-path.** The page uses relative URLs only and moves itself to the URL with
+a trailing slash. On the live site the THBW backend proxies
+`/api/v1/chat/<rest>` to `http://127.0.0.1:5055/<rest>` (prefix stripped); the
+server also routes requests that still carry `BASE_PATH` (default
+`/api/v1/chat`) as if they came to the root. The stream sends
+`X-Accel-Buffering: no` and `Cache-Control: no-cache` and a comment line every
+15 s, so it passes nginx's default proxy buffering and 60 s read timeout
+(measured through nginx with default settings: 275 answer pieces arrived in 264
+separate network chunks over 2.8 s).
 
 ## Evaluation
 
@@ -405,11 +422,37 @@ hard assertions pass and 7 of 66 questions differ from the baseline, 6 of them
 with fewer sources or higher precision; the same 6 differ on the development data,
 so they come from the Netways query vectors, not from the public build.
 
-`npm test` runs the unit tests (`node --test`): limits per device, editor
-mode against a fake THBW API, the classify cap for guests and editors, the
-literal term search and complete lists, the log modes, the masking of
-non-public references, the vector reuse and the 429 handling of the chat
-client.
+`npm test` runs the unit tests (`node --test`): the guest scope and its
+masking, login against a fake THBW API (every role that can log in), the load
+guard without cookies, the classify cap for guests and the confirmation for
+logged-in visitors, the literal term search and complete lists, the log modes,
+the vector reuse, the `.env` parser and the 429 handling of the chat client;
+on Node 18.20 and 24. The agent eval asks as a logged-in visitor with
+`EVAL_TOKEN=<THBW login token>` (gold sets then include their intern letters).
+
+Agent eval of 2026-12-09 on the full data release, production settings
+(Netways for chat, batch, query vectors and rerank; 18 questions; as a guest
+unless marked; Node 18; `EVAL_OUT_DIR` in a scratch folder):
+
+| | Qwen4-35B-A3B, thinking off (production) | Qwen3.8-27B, thinking off | Qwen4, thinking on |
+|---|---|---|---|
+| checks passed | final code: 17/18 as guest, 17/18 logged in; earlier code: 16, 14 and 18 of 18 as guest, 16 and 16 logged in | 18/18 (one run) | 15/18 |
+| failures | soft checks only: q1 cites 5 examples instead of 6; a_heidelberg logged in 83% citation precision (1 of 6 outside the gold set); earlier runs: archive questions that ran out of steps on `list_values`, a complete list missing | none | 2 empty answers (q7, q9), one off-topic answer citing letters |
+| hard failures (intern letter for a guest, invented citation) | none in any run | none | none |
+| tool steps (18 questions) | 40 | 32 | 33 |
+| time per question | median 3 s, mean 16 s, longest 101 s | median 20 s, mean 69 s, longest 364 s (Netways rate limit; another process used the same account at the time) | median 7 s, mean 14 s |
+| citation precision Heidelberg / Olevian | 100% / 100% (guest) | 100% / 100% | 90% / 100% |
+
+Qwen4 answers about five times faster and has no rate limit in reach (no 429
+at 2.77 million prompt tokens in 80 s), but chooses its tools less
+consistently than Qwen3.8: across seven runs it missed between 0 and 4 of the
+soft checks, mostly on the archive-wide questions. Three guards came out of
+these runs (`server/agent.js`): at most 8 tool calls per model message, the
+archive-wide criteria first in the prompt, and an answer that names letters or
+letter counts without any tool call is sent back to the tools once. Switching
+back is one line: `LLM_PROVIDER=netways` and `LLM_BATCH_PROVIDER=netways`.
+
+Earlier agent eval (2026-11-13, public-only data):
 
 Agent eval on the public-only data dir with Netways query vectors and rerank
 (2026-11-13, `CLASSIFY_PUBLIC_MAX=300`, same code for both models):
@@ -428,72 +471,71 @@ previous question. Thinking on is worse for the tool loop, so production runs
 with `LLM_THINKING=disabled`. The step-limit failure of DeepSeek is fixed on the
 `chat-ux` branch (the loop ends with an answer, never with tool-call text).
 
-## Deployment (public service)
+## Deployment
 
-The public chatbot runs at https://thbw.hadw-bw.de/chat as one Docker container
-behind the host's nginx; `Docs/DEPLOYMENT.md` is the operator guide (first
-deployment, data refresh, monitoring, privacy, configuration table).
+The chatbot runs as its own PM2 process on the THBW host (`127.0.0.1:5055`);
+the THBW backend proxies `/api/v1/chat/` to it, so nginx needs no change.
+`Docs/DEPLOYMENT.md` is the step-by-step guide (install, data, `.env`, PM2,
+checks through the site, data refresh with a read-only MongoDB user,
+monitoring, privacy, configuration table).
 
-- **Data**: a public-only data dir, never `data/`. `scripts/refresh-data.sh`
-  builds one from MongoDB after each mongorestore (offen letters only, references
-  to non-public letters masked), reuses every unchanged vector and classify
-  result, proves with `scripts/checkPublicData.js` that no id, record or reference
-  of a non-public letter is in it, runs the retrieval eval on it, and switches the
-  `current` symlink atomically. The server refuses a non-public data dir when
-  `PUBLIC_ONLY=1`.
-- **Models**: Netways only (`LLM_PROVIDER`, `LLM_BATCH_PROVIDER`, `EMBED_PROVIDER`,
-  `RERANK_PROVIDER` = `netways`); no Ollama, no Python sidecar, no DeepSeek key.
-- **Limits** (`server/abuse.js`, on with `NODE_ENV=production`): 20 questions per
-  device (session cookie `thbw_device`, set on a browser's first question, not
-  per IP address) per 10 minutes, 4 agent runs at once, questions up to 2,000
-  characters, history trimmed, German JSON errors (`429 rate_limited` / `busy`,
-  `403 device_required`). New archive-wide `classify_letters` runs are refused
-  for guests (`CLASSIFY_PUBLIC_MAX`, 300).
-- **Editor mode** (`server/editor.js`): a visitor logged in on the THBW website
-  as Admin, Mitarbeiter or Hiwi starts archive-wide runs and has no question
-  limit; the token is checked against the THBW API (`THBW_API_URL`), no
-  shared secret.
-- **Logging**: `AGENT_LOG=questions` writes question, time, steps and tools to
-  `LOG_DIR/agent-log.jsonl`, no answer and no IP.
-- **Files**: `Dockerfile` (Node 24 slim, non-root, `npm ci --omit=dev`, data
-  mounted, not baked in), `compose.yaml` (`app`, and `refresh` for data
-  refreshes), `deploy/nginx-chat.conf` (`location /chat/`, prefix stripped,
-  `proxy_buffering off`, 600 s read timeout), `.env.production.example`.
+- **Data**: a full build (all letters). `scripts/refresh-data.sh` builds one
+  from MongoDB after each database update, reuses every unchanged vector and
+  classify result per scope, proves with `scripts/checkData.js` that every
+  letter's visibility matches MongoDB and that the guest scope holds nothing
+  intern, runs the retrieval eval on it, and switches the `current` symlink
+  atomically. The server refuses a public-only data dir and checks the guest
+  scope again at every start.
+- **Models**: Netways only (`LLM_PROVIDER` / `LLM_BATCH_PROVIDER`
+  `netways-qwen4`, `EMBED_PROVIDER` / `RERANK_PROVIDER` `netways`).
+- **Limits** (`server/abuse.js`): 4 questions answered at once for all visitors
+  together, questions up to 2,000 characters, history trimmed; no limit per
+  visitor, no cookie. Guests cannot start archive-wide classify runs
+  (`CLASSIFY_PUBLIC_MAX`, 300); logged-in visitors confirm them.
+- **Login** (`server/login.js`): THBW tokens checked against the THBW backend on
+  the same host (`THBW_API_URL`), no shared secret.
+- **Usage statistics**: `AGENT_LOG=questions` writes question, time, logged in
+  or not, tools and cited letter numbers to `LOG_DIR/agent-log.jsonl`, no answer,
+  no account, no IP; `npm run stats` summarises it.
+- **Files**: `deploy/ecosystem.config.cjs` (PM2), `.env.production.example`;
+  optional Docker: `Dockerfile`, `compose.yaml`, `deploy/nginx-chat.conf`.
 
 ```bash
-cp .env.production.example .env.production        # add NETWAYS_API_KEY
-docker compose up -d --build                       # app on 127.0.0.1:5055
-docker compose run --rm refresh                    # after a mongorestore, then:
-docker compose restart app
+npm ci --omit=dev && cp .env.production.example .env   # add NETWAYS_API_KEY
+pm2 start deploy/ecosystem.config.cjs                   # 127.0.0.1:5055
+DATA_ROOT=~/thbw-chat/data RESTART_CMD="pm2 restart thbw-chat" bash scripts/refresh-data.sh   # after a database update
+npm run stats                                           # usage statistics
 ```
 
 ## Project structure
 
 ```
 scripts/
-  buildCorpus.js       MongoDB → corpus.jsonl + fulltext.jsonl (synthesises regest for metadata-only letters; PUBLIC_ONLY=1: offen only)
+  buildCorpus.js       MongoDB → corpus.jsonl + fulltext.jsonl, all letters (synthesises regest for metadata-only letters)
   buildIndex.js        corpus.jsonl → embeddings.bin (incremental, resumable)
   buildChunkIndex.js   transcriptions/commentary → chunks.jsonl + chunk_embeddings.bin
   vectorStore.js       vector reuse by text hash, shared by the two index builds
   classifyPlaces.js    place names → places.json
   checkRegests.js      regest quality check → regest-check.jsonl
   publicData.js        masking of references to non-public letters
-  carryOver.js         classify caches, regest findings, places → a new data dir
-  topUpClassify.js     fills cached classify runs for new letters
-  checkPublicData.js   proves a data dir holds nothing of a non-public letter (needs MongoDB)
+  carryOver.js         classify caches (per scope), regest findings, places → a new data dir
+  topUpClassify.js     fills cached classify runs of both scopes for new letters
+  checkData.js         visibility as in MongoDB; the guest scope holds nothing intern (needs MongoDB)
+  usageStats.js        npm run stats: questions per day/week, logged in vs guest, tools, cited letters
   refresh-data.sh      the whole refresh: build, check, test, switch, restart
 server/
   server.js            Express API — hybrid retrieval, follow-up rewriting, generation
   agent.js             agent: tools, system prompt, streaming tool-use loop (/api/agent)
   agentStream.js       POST /api/agent/stream: the agent run as server-sent events
-  classify.js          classify_letters: map-reduce over regests, cache, background job, public cap
+  classify.js          classify_letters: map-reduce over regests, per-scope cache, confirmation, background job, guest cap
+  scope.js             guest scope: masked public records and its startup check
   llm.js               chat and batch model providers
-  config.js            DATA_DIR, LOG_DIR, PUBLIC_ONLY, .env loading
+  config.js            DATA_DIR, LOG_DIR, .env loading (own parser, Node 18)
   embed.js             query and index embeddings (Ollama or Netways)
   rerank.js            rerank providers (sidecar or Netways)
-  abuse.js             question limits per device (cookie), concurrency cap, size limits
-  editor.js            editor mode: THBW login tokens checked against the THBW API
-  agentLog.js          agent log modes
+  abuse.js             concurrency cap, size limits
+  login.js             login: THBW tokens checked against the THBW API
+  agentLog.js          usage log modes
 public/
   index.html           Chat UI (single static page; conversations in localStorage)
 rerank/
@@ -507,8 +549,10 @@ test/
   *.test.js            Unit tests (npm test)
   fixtures/            Committed gold sets and generated questions
 deploy/
-  nginx-chat.conf      nginx location for /chat/
-Dockerfile, compose.yaml, .env.production.example   the production container and its configuration
+  ecosystem.config.cjs PM2 app thbw-chat (production)
+  nginx-chat.conf      optional: nginx location for a container under /chat/
+.env.production.example   production configuration (copied to .env)
+Dockerfile, compose.yaml  optional container setup
 Demo/                  Demo recordings (2026-08-31; 2026-09-30 for the conference talk, via Git LFS)
 data/                  Generated artefacts and caches (development data dir), gitignored except
                        places.json and the index *.meta.json sidecars
@@ -521,9 +565,9 @@ data/                  Generated artefacts and caches (development data dir), gi
   and is instructed to say so rather than invent it.
 - Retrieval is brute-force cosine similarity in Node. Fine at 36k documents; well
   beyond this scale it would need a real vector index (sqlite-vec, FAISS).
-- No login of its own. Editors logged in on the THBW website get editor mode
-  (archive-wide classify runs, no question limit); the data is public-only for
-  everyone, so editors who want intern letters use a development setup.
+- No login of its own: the THBW website's login counts (any role that can log
+  in). A conversation a logged-in visitor had stays in that browser's
+  localStorage after logout, intern answers included.
 - Every question now takes the agent path: on ten simple questions (2026-11-13)
   it took 61 s in total against 36 s for `/api/chat` (two model calls instead
   of one), with the first research step on screen after about 1.5 s. On
@@ -534,12 +578,11 @@ data/                  Generated artefacts and caches (development data dir), gi
   The editors' synonym ring is named next to the list, never counted.
 - Conversations live only in the browser that asked them; there is no server
   copy and no sharing.
-- Generation is a cloud call: the retrieved *public* letters and the question go to
-  the configured provider on every question (Netways in production; DeepSeek or
-  Zhipu only in development), and `classify_letters` sends public regests to the
-  batch provider. In a development data dir `intern` records never reach
-  retrieval, but they are present in cleartext in `data/corpus.jsonl`; a public
-  build (`PUBLIC_ONLY=1`) does not contain them.
-- The Netways account limits Qwen to about 33,000 prompt tokens a minute
-  (measured 2026-11-13): agent runs of three or more steps wait for the next
-  minute, and concurrent visitors slow each other down.
+- Generation is a cloud call: the retrieved letters and the question go to the
+  configured provider on every question (Netways in production; DeepSeek or
+  Zhipu only in development), intern letters too for logged-in visitors, and
+  `classify_letters` sends regests to the batch provider. The data dir holds
+  intern letters in cleartext.
+- The `openai` package (7.x) declares Node >= 22; on Node 18.20 its
+  chat-completions path, streaming included, passed every test and eval
+  (2026-12-09), but it is not a combination its authors support.
