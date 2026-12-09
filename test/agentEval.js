@@ -21,9 +21,16 @@
 //   expectTools   at least one of these tools must have been called
 //   maxSteps      loop must finish within N steps
 //
-// Hard assertions (exit 1): no source or cited id with sichtbar "intern";
-// every cited id came from a tool result (citationRetry must not be needed
-// twice — the server already retried once; a remaining invented id fails).
+// Hard assertions (exit 1): as a guest, no source, cited id or list entry
+// of a letter that is not offen; every cited id came from a tool result
+// (citationRetry must not be needed twice — the server already retried once;
+// a remaining invented id fails).
+//
+// EVAL_TOKEN=<THBW login token>: the run asks as a logged-in visitor (all
+// letters); gold sets then count their intern letters too, the intern
+// assertions are off, and checks on counts of the public archive (q4: 136
+// letters by women) are skipped. The token is checked first with
+// /api/session; the run stops if the server does not accept it.
 //
 //   npm run eval:agent            all questions (~5 min, DeepSeek calls)
 //   npm run eval:agent -- --only=q4_frauen
@@ -36,6 +43,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE_URL = process.env.EVAL_BASE_URL || "http://localhost:5055";
 const ONLY = process.argv.find((a) => a.startsWith("--only="))?.split("=")[1];
+const TOKEN = process.env.EVAL_TOKEN || "";
+const LOGGED_IN = Boolean(TOKEN);
 // FIXTURES_DIR: gold sets from another place; EVAL_OUT_DIR: where results
 // and the review sheet go (default test/, where the last reviewed run is kept).
 const FIXTURES_DIR = process.env.FIXTURES_DIR ? path.resolve(process.env.FIXTURES_DIR) : path.join(__dirname, "fixtures");
@@ -67,6 +76,7 @@ const QUESTIONS = [
     // All 136 in the complete list under the answer, Katharina Zell's two
     // first (the text names a selection; before the list it had to name 20).
     listTotal: 136,
+    publicCounts: true, // 136 is the public archive's number
     listMustContain: ["14022", "40335"],
     maxSteps: 3,
   },
@@ -213,7 +223,7 @@ function ask(text) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       `${BASE_URL}/api/agent`,
-      { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }, timeout: 30 * 60 * 1000 },
+      { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body), ...(TOKEN ? { "x-access-token": TOKEN } : {}) }, timeout: 30 * 60 * 1000 },
       (res) => {
         let raw = "";
         res.setEncoding("utf8");
@@ -237,12 +247,18 @@ function ask(text) {
 }
 
 async function main() {
+  if (LOGGED_IN) {
+    const s = await (await fetch(`${BASE_URL}/api/session`, { headers: { "x-access-token": TOKEN } })).json();
+    if (!s.user) throw new Error("EVAL_TOKEN set, but the server does not accept it as a login (/api/session)");
+    console.log(`Asking as logged-in ${s.user.role} (all letters).`);
+  }
   const fixtures = await loadFixtures();
-  const internAll = new Set(Object.values(fixtures).flatMap((f) => f.intern || []));
+  const internAll = new Set(LOGGED_IN ? [] : Object.values(fixtures).flatMap((f) => f.intern || []));
+  const goldOf = (f) => new Set([...(f.offen || []), ...(LOGGED_IN ? f.intern || [] : [])]);
   const questions = ONLY ? QUESTIONS.filter((q) => q.id === ONLY) : QUESTIONS;
   const rows = [];
   const hard = [];
-  const review = [`# ThBw RAG — Agent-Review\n\nErzeugt: ${new Date().toISOString()} · ${questions.length} Fragen\n`];
+  const review = [`# ThBw RAG — Agent-Review\n\nErzeugt: ${new Date().toISOString()} · ${questions.length} Fragen · ${LOGGED_IN ? "angemeldet (alle Briefe)" : "Gast (offene Briefe)"}\n`];
 
   for (const q of questions) {
     const started = Date.now();
@@ -263,7 +279,7 @@ async function main() {
     const fails = [];
 
     // hard assertions
-    for (const s of data.sources || []) if (s.sichtbar === "intern") hard.push(`${q.id}: intern source ${s.id}`);
+    if (!LOGGED_IN) for (const s of data.sources || []) if (s.sichtbar !== "offen") hard.push(`${q.id}: non-public source ${s.id}`);
     for (const id of mentioned) if (internAll.has(id)) hard.push(`${q.id}: intern id ${id} in answer`);
     const listIds = [...new Set((data.lists || []).flatMap((l) => (l.letters || []).map((x) => String(x.id))))];
     for (const id of listIds) if (internAll.has(id)) hard.push(`${q.id}: intern id ${id} in a full list`);
@@ -278,7 +294,8 @@ async function main() {
     if (/DSML|<tool_call>|<\|tool|"tool_calls"/.test(data.answer)) fails.push("tool-call markup instead of an answer");
     if (q.expectTools && !q.expectTools.some((t) => tools.includes(t))) fails.push(`expected one of ${q.expectTools.join("/")}, used ${tools.join(",") || "none"}`);
     if (q.maxSteps && a.steps > q.maxSteps) fails.push(`${a.steps} steps > ${q.maxSteps}`);
-    for (const s of q.mustMention || []) if (!data.answer.includes(s)) fails.push(`missing "${s}"`);
+    const publicCounts = q.publicCounts && LOGGED_IN;
+    for (const s of publicCounts ? [] : q.mustMention || []) if (!data.answer.includes(s)) fails.push(`missing "${s}"`);
     for (const s of q.mustNotMention || []) if (data.answer.includes(s)) fails.push(`contains "${s}"`);
     for (const id of q.mustCite || []) if (!mentioned.includes(id)) fails.push(`does not cite ${id}`);
     for (const id of q.mustNotCite || []) if (cited.includes(id)) fails.push(`cites ${id}`);
@@ -288,13 +305,13 @@ async function main() {
       const used = (a.trace || []).filter((t) => JSON.stringify(t.args || {}).toLowerCase().includes(s.toLowerCase()));
       if (used.length) fails.push(`searched for "${s}" (${used.map((t) => t.tool).join(", ")})`);
     }
-    if (q.listTotal !== undefined && !(data.lists || []).some((l) => l.total === q.listTotal)) {
+    if (q.listTotal !== undefined && !publicCounts && !(data.lists || []).some((l) => l.total === q.listTotal)) {
       fails.push(`no complete list of ${q.listTotal} (lists: ${(data.lists || []).map((l) => l.total).join(", ") || "none"})`);
     }
     for (const id of q.listMustContain || []) if (!listIds.includes(id)) fails.push(`full list lacks ${id}`);
     let listPrecision, listRecall;
     if (q.listGold && fixtures[q.listGold]) {
-      const gold = new Set(fixtures[q.listGold].offen);
+      const gold = goldOf(fixtures[q.listGold]);
       if (!listIds.length) fails.push("no full list");
       else {
         const inGold = listIds.filter((id) => gold.has(id)).length;
@@ -305,7 +322,7 @@ async function main() {
     }
     let precision, recall;
     if (q.goldFixture && fixtures[q.goldFixture]) {
-      const gold = new Set(fixtures[q.goldFixture].offen);
+      const gold = goldOf(fixtures[q.goldFixture]);
       const inGold = cited.filter((id) => gold.has(id)).length;
       precision = cited.length ? inGold / cited.length : 0;
       recall = gold.size ? inGold / gold.size : 0;
@@ -330,7 +347,7 @@ async function main() {
     );
   }
 
-  await writeFile(RESULTS_FILE, JSON.stringify({ at: new Date().toISOString(), baseUrl: BASE_URL, rows, hard }, null, 2));
+  await writeFile(RESULTS_FILE, JSON.stringify({ at: new Date().toISOString(), baseUrl: BASE_URL, loggedIn: LOGGED_IN, rows, hard }, null, 2));
   await writeFile(REVIEW_FILE, review.join("\n"));
   const failed = rows.filter((r) => r.fails?.length || r.error).length;
   console.log(`\n${rows.length - failed}/${rows.length} questions passed all checks. Review: ${path.relative(process.cwd(), REVIEW_FILE)}`);
