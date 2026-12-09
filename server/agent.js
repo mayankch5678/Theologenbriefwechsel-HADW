@@ -22,6 +22,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createClassifier, CONFIRM, CLASSIFY_PUBLIC_MAX } from "./classify.js";
 import { createBatchPool } from "./llm.js";
+import { contextNote } from "./pageContext.js";
+import { quoteFor } from "./quotes.js";
 
 const MAX_STEPS = Number(process.env.AGENT_MAX_STEPS || 8);
 // Text the model writes next to a tool call is kept (and shown while
@@ -501,6 +503,7 @@ export async function createAgent({ records, indices, scope = "public", mask = (
         date: r.dateDisplay || r.dateIso || "",
         from: (r.senders || []).join("; "),
         to: (r.recipients || []).join("; "),
+        place: (r.placesSent || []).join("/"),
         ...(src ? { src } : {}),
         ...(r.sichtbar !== "offen" ? { intern: true } : {}), // only in a logged-in visitor's lists
       };
@@ -879,12 +882,16 @@ export async function createAgent({ records, indices, scope = "public", mask = (
   // own (a classify_letters batch still fills its cache). Whether the visitor
   // is logged in is this agent's scope: the server picks the agent from the
   // verified THBW login (server/login.js), never from the request body.
-  async function run(question, history = [], { signal, onEvent } = {}) {
+  // opts.context: the page the visitor has open next to the side panel
+  // (server/pageContext.js, already sanitized); it goes in front of the
+  // question as a note, the log keeps the question alone.
+  async function run(question, history = [], { signal, onEvent, context } = {}) {
     const ctx = { loggedIn: scope === "all" };
     const id = randomUUID().slice(0, 8);
     const tag = `[agent ${id}]`;
     const emit = onEvent || (() => {});
-    const messages = [{ role: "system", content: PROMPT }, ...history, { role: "user", content: question }];
+    const note = contextNote(context);
+    const messages = [{ role: "system", content: PROMPT }, ...history, { role: "user", content: note ? `${note}\n\n${question}` : question }];
     // Archive-wide classify runs offered for the visitor's confirmation, one
     // per cache (the largest offer for a cache covers the smaller ones).
     const offers = new Map();
@@ -973,6 +980,37 @@ export async function createAgent({ records, indices, scope = "public", mask = (
 
     emit({ type: "start", id });
     try {
+      // A letter open next to the side panel is read before the model's first
+      // call, as a normal research step: the model sometimes answered "Worum
+      // geht es in diesem Brief?" from nothing (1 of 10 runs with Qwen4,
+      // 2026-12-09), naming no number the citation guard could catch. The
+      // read runs in the visitor's scope; a letter outside it adds nothing.
+      if (context?.kind === "brief" && context.id) {
+        const args = { id: context.id };
+        const label = describe("read_letter", args);
+        const index = trace.length;
+        const started = Date.now();
+        emit({ type: "step", phase: "start", index, step: 1, tool: "read_letter", label, args });
+        let result;
+        try {
+          result = await tools.read_letter(args, ctx);
+        } catch (err) {
+          result = { error: String(err?.message || err) };
+        }
+        const before = seenIds.size;
+        collectIds(result, seenIds);
+        const ids = [...seenIds].slice(before);
+        const entry = { step: 1, tool: "read_letter", args, label, summary: summarize("read_letter", result), ms: Date.now() - started };
+        trace.push(entry);
+        emit({ type: "step", phase: "end", index, ...entry, ids });
+        if (!result?.error) {
+          steps = 1;
+          messages.push(
+            { role: "assistant", content: "", tool_calls: [{ id: "page_context", type: "function", function: { name: "read_letter", arguments: JSON.stringify(args) } }] },
+            { role: "tool", tool_call_id: "page_context", content: JSON.stringify(result).slice(0, TOOL_RESULT_MAX_CHARS) }
+          );
+        }
+      }
       for (;;) {
         if (signal?.aborted) throw signal.reason;
         const exhausted = steps >= MAX_STEPS;
@@ -1141,6 +1179,8 @@ export async function createAgent({ records, indices, scope = "public", mask = (
         recipients: r.recipients,
         placesSent: r.placesSent || [],
         regest: r.regest,
+        // the regest sentence behind the answer's claim, marked when the side panel opens the letter
+        ...(citedSet.has(x) && !r.regestSynthetic ? { quote: quoteFor(answer, x, r.regest) } : {}),
         regestSynthetic: Boolean(r.regestSynthetic),
         cmif: r.cmif,
         sichtbar: r.sichtbar,

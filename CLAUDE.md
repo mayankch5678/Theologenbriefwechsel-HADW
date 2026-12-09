@@ -62,7 +62,8 @@ asks as a logged-in visitor with `EVAL_TOKEN=<THBW login token>`.
   browser and press Stop once; the server log must end the run with "stopped by the
   client … no further model calls".
 - UI change: `public/index.html` is one static page; check it at phone width, under
-  `/api/v1/chat/` (relative URLs only) and inside a same-origin iframe.
+  `/api/v1/chat/` (relative URLs only), inside a same-origin iframe and as the THBW
+  site's side panel (`?embed=panel`; the ThBw branch `chatbot_seitenleiste` hosts it).
 - `data/` is gitignored apart from `places.json`, `.gitkeep` and the index `*.meta.json`
   files. A fresh clone must run `build:corpus` and `build:index` (README, Setup) and has
   no classify caches.
@@ -78,6 +79,7 @@ asks as a logged-in visitor with `EVAL_TOKEN=<THBW login token>`.
 | Login: THBW token check, roles, `GET /api/session` | `server/login.js`, `server/server.js`; pill and token header in `public/index.html` |
 | Agent loop, streaming events, step labels, citation guard of the agent | `server/agent.js` (`run()`, `describe()`); SSE endpoint `server/agentStream.js` |
 | Chat UI: layout, conversations, citation cards, intern tag, confirm card | `public/index.html` |
+| Side panel inside the THBW site (`?embed=panel`): page context chip, postMessage with the site (open a cited letter, show a list, whole page, close), the page note for the model, pre-reading an open letter, the regest sentence the site marks | `public/index.html` ("Side panel"), `server/pageContext.js`, `server/agent.js` (`run()`), `server/quotes.js` |
 | Sub-path the app is served under | `BASE_PATH` in `server/server.js` (default `/api/v1/chat`; the THBW proxy strips it) |
 | `classify_letters`: batching, per-scope caches, confirmation offers (`start()`), time estimate, background jobs, 429 handling | `server/classify.js`; `POST /api/classify/start` in `server/server.js` |
 | Providers, models, thinking settings, batch pool, 429 retries | `server/llm.js`; variables in `.env.example` |

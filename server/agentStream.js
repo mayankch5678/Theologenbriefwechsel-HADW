@@ -1,9 +1,12 @@
+import { sanitizeContext } from "./pageContext.js";
+
 // POST /api/agent/stream — the agent run as server-sent events, so the page
 // shows each tool step while it runs and the answer token by token instead
 // of waiting for the whole run (a quarter of the logged questions took 2–7
 // tool rounds, each a full model call).
 //
-// Same request body as /api/agent ({message, history}). The response is
+// Same request body as /api/agent ({message, history, context?}; context is
+// the page open next to the side panel, server/pageContext.js). The response is
 // text/event-stream; every event is one `data: {json}` line with a `type`:
 // the run's own events (start, model, step, delta, reset, wait — see run()
 // in agent.js), then exactly one of
@@ -31,7 +34,7 @@ const HEARTBEAT_MS = 15000;
 // the server starts.
 export function streamAgent({ getAgent, sanitizeHistory }) {
   return async (req, res) => {
-    const { message, history: rawHistory } = req.body || {};
+    const { message, history: rawHistory, context: rawContext } = req.body || {};
     if (!message || typeof message !== "string") {
       return res.status(400).json({ error: "Missing 'message' string in request body." });
     }
@@ -58,7 +61,7 @@ export function streamAgent({ getAgent, sanitizeHistory }) {
 
     const started = Date.now();
     try {
-      const out = await agent.run(message, sanitizeHistory(rawHistory), { signal: controller.signal, onEvent: send });
+      const out = await agent.run(message, sanitizeHistory(rawHistory), { signal: controller.signal, onEvent: send, context: sanitizeContext(rawContext) });
       if (!out.aborted) {
         send({
           type: "done",
