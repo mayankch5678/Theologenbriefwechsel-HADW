@@ -10,6 +10,14 @@
   // The page's links are relative: without the trailing slash of
   // /api/v1/chat/ they would point one level too high.
   if (!location.pathname.endsWith('/') && !/\.[a-z]+$/i.test(location.pathname)) location.replace(location.pathname + '/' + location.search + location.hash);
+  // Embedded mode: inside an iframe (the THBW site shows the chat at /chat
+  // in its own header and footer) the page follows the light site, not the
+  // visitor's dark setting, and leaves out the site title and the link to the
+  // site the visitor is already on.
+  if (window.self !== window.top) {
+    document.documentElement.classList.add('embedded');
+    document.querySelector('meta[name="color-scheme"]').content = 'light';
+  }
 </script>
 <style>
   /* Tokens follow the THBW site (thbw.hadw-bw.de): Academy blue, warm grey
@@ -41,7 +49,7 @@
     --thread-w: 760px;
   }
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not(.embedded) {
       --bg: #16181b;
       --panel: #1f2226;
       --side: #1b1d21;
@@ -175,6 +183,7 @@
   .only-narrow { display: none; }
   .archive-link { font-size: 0.85rem; color: var(--muted); text-decoration: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 8px; }
   .archive-link svg.i { width: 15px; height: 15px; }
+  .embedded .brand, .embedded .archive-link { display: none; }
 
   .scroller { position: relative; flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
   .thread { max-width: calc(var(--thread-w) + 48px); margin: 0 auto; padding: 24px 24px 32px; }
@@ -492,7 +501,7 @@
     <div class="brand">
       <a href="https://thbw.hadw-bw.de/" title="Zur Datenbank der Theologenbriefwechsel">
         <div class="name">Theologenbriefwechsel</div>
-        <div class="sub">Recherche-Assistent · Prototyp</div>
+        <div class="sub">Recherche-Assistent</div>
       </a>
     </div>
     <button class="new-chat" id="newChat" type="button">
@@ -1140,7 +1149,7 @@ function showConversation(c, { scroll = 'last' } = {}) {
 function renderEmpty() {
   const box = el('div', 'empty');
   box.appendChild(el('h2', null, 'Recherche im Briefarchiv'));
-  box.appendChild(el('p', 'lead', `Fragen Sie nach Briefen, Personen, Orten und Themen der Theologenbriefwechsel im Südwesten des Reichs (1550–1620). Der Assistent durchsucht, filtert und zählt ${session.user ? 'alle Briefe des Archivs, auch die internen,' : 'das öffentliche Archiv'} und belegt jede Aussage mit Brief-Nummern.`));
+  box.appendChild(el('p', 'lead', `Fragen Sie nach Briefen, Personen, Orten und Themen der Theologenbriefwechsel im Südwesten des Reichs (1550–1620). Der Assistent durchsucht, filtert und zählt ${session.user ? 'das gesamte Archiv einschließlich der nicht öffentlichen Briefe' : 'das öffentliche Archiv'} und belegt jede Aussage mit Brief-Nummern.`));
   const kinds = ['Einzelner Brief', 'Briefwechsel', 'Zählung über das Archiv', 'Lektüre aller Regesten'];
   if (examples.featured.length) {
     const grid = el('div', 'featured');
@@ -1585,10 +1594,10 @@ async function pollJobs() {
 let session = { login: false, user: null };
 let provider = '';
 const FOOT_GUEST = 'aus Regesten und Metadaten des öffentlichen Archivs';
-const FOOT_USER = 'aus Regesten und Metadaten aller Briefe, auch der internen';
+const FOOT_USER = 'aus Regesten und Metadaten des gesamten Archivs einschließlich nicht öffentlicher Briefe';
 function renderFoot() {
   $('foot').querySelector('.foot-long').textContent = `Antworten erzeugt ein Sprachmodell${provider ? ` (${provider})` : ''} ${session.user ? FOOT_USER : FOOT_GUEST}; sie können Fehler enthalten. Jede Brief-Nummer führt zum Originaleintrag.`;
-  $('foot').querySelector('.foot-short').textContent = session.user ? 'Alle Briefe, auch interne · KI-Antwort, kann Fehler enthalten' : 'KI-Antwort, kann Fehler enthalten · Brief-Nummern führen zum Original';
+  $('foot').querySelector('.foot-short').textContent = session.user ? 'Auch nicht öffentliche Briefe · KI-Antwort, kann Fehler enthalten' : 'KI-Antwort, kann Fehler enthalten · Brief-Nummern führen zum Original';
 }
 function renderSession() {
   const box = $('session');
@@ -1596,12 +1605,12 @@ function renderSession() {
   box.replaceChildren();
   pill.hidden = !session.user;
   if (session.user) {
-    pill.title = `Angemeldet als ${session.user.name} auf der THBW-Seite: Antworten berücksichtigen alle Briefe, auch die internen. Archivweite Auswertungen starten nach Ihrer Bestätigung.`;
-    box.appendChild(el('span', 'who', `Angemeldet als ${session.user.name} · alle Briefe, auch interne`));
+    pill.title = `Angemeldet als ${session.user.name} auf der THBW-Seite: Antworten berücksichtigen das gesamte Archiv einschließlich nicht öffentlicher Briefe. Archivweite Auswertungen starten nach Ihrer Bestätigung.`;
+    box.appendChild(el('span', 'who', `Angemeldet als ${session.user.name} · gesamtes Archiv einschließlich nicht öffentlicher Briefe`));
   } else if (session.login) {
     const a = el('a', null, 'Auf der THBW-Seite anmelden, um auch interne Briefe zu durchsuchen');
     a.href = LOGIN_URL;
-    a.target = window.top === window ? '_self' : '_top';
+    a.target = '_top'; // the whole window, also when the chat is embedded in the THBW site
     box.appendChild(a);
   }
   box.hidden = !box.childNodes.length;
