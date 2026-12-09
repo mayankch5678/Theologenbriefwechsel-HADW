@@ -22,6 +22,12 @@
     // the site says which page is open, the panel asks the site to open a
     // cited letter or a list in the middle (see "Side panel" in the script).
     if (new URLSearchParams(location.search).get('embed') === 'panel') document.documentElement.classList.add('panel');
+    // The whole page /chat of a THBW site that handles the messages too (its
+    // frame says so with data-ki-ganz): citations and lists go back to the
+    // site with the side panel. An older site keeps the links in new tabs.
+    else {
+      try { if (window.frameElement && window.frameElement.hasAttribute('data-ki-ganz')) document.documentElement.classList.add('fullpage'); } catch (e) { /* other origin */ }
+    }
   }
 </script>
 <style>
@@ -538,7 +544,40 @@
   .to-list { display: inline-flex; align-items: center; gap: 7px; justify-self: start; border: 1px solid var(--accent); border-radius: 7px; background: var(--panel); color: var(--accent); padding: 5px 11px; font-size: 0.84rem; font-weight: 600; }
   .to-list svg.i { width: 15px; height: 15px; }
   .to-list.here::after { content: "· in der Mitte"; font-weight: 400; color: var(--muted); }
+  /* ---- inside the THBW site (side panel and the whole page /chat): the site's
+     own text colours and its square white boxes with a light shadow ---- */
+  .embedded { --ink: #484848; --ink-2: #555555; --muted: #767676; --site-shadow: 0 2px 2px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08); }
+  .embedded .cite-card, .embedded .full-list, .embedded .featured button, .embedded .q-group button,
+  .embedded .confirm-run, .embedded .job, .embedded .md .table-wrap { border: 0; border-radius: 2px; box-shadow: var(--site-shadow); }
+  .embedded .composer { border-radius: 4px; }
+  .embedded .send { border-radius: 4px; }
+  .embedded .q .bubble { border-radius: 8px 8px 2px 8px; }
+  .embedded .ctx-chip, .embedded .to-list, .embedded .mode-pill, .embedded .act { border-radius: 4px; }
+  .only-fullpage { display: none; }
+  .fullpage .only-fullpage { display: grid; }
+  .panel .md { font-size: 14px; line-height: 1.55; }
+  .panel .q .bubble { font-size: 14px; }
+  .panel .empty h2 { font-size: 16px; }
+  .panel .empty .lead { font-size: 13px; line-height: 1.5; }
+  .panel .featured button { font-size: 13px; }
+  .panel.sheet #fullPage { display: none; }
+  /* cited letters in the panel: one line each, like the site's lists */
+  .cite-rows { display: grid; }
+  .cite-row { display: block; padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: 13px; line-height: 1.45; color: var(--ink); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cite-row:first-child { border-top: 0; }
+  .cite-row b { color: var(--accent); font-weight: 600; }
+  .cite-row .tag-intern { margin-left: 6px; }
+  .cite-row.here::after { content: " · in der Mitte"; color: var(--muted); }
+  /* the letter open in the middle: a light blue field around its citations */
+  .panel .md a.ref.here { background: var(--accent-soft); border-bottom-color: transparent; border-radius: 3px; padding: 0 4px; box-shadow: inset 0 0 0 1px #cfe0f0; }
+  .panel .md a.ref.here::after, .panel .cite-card.here .cc-id::after { font-size: 12px; }
+  .panel .to-list.here { background: var(--accent-soft); box-shadow: inset 0 0 0 1px #cfe0f0; }
+  .panel.sheet .md a.ref.here::after, .panel.sheet .cite-row.here::after, .panel.sheet .cite-card.here .cc-id::after { content: " · geöffnet"; }
+  .panel.sheet .to-list.here::after { content: "· geöffnet"; }
+  /* iPhone Safari zooms into inputs under 16px */
+  @media (pointer: coarse) { .panel .composer textarea { font-size: 16px; } }
   @media (hover: hover) {
+    .cite-row:hover b { text-decoration: underline; }
     .ctx-chip button:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--ink); }
     .to-list:hover { background: var(--accent-soft); }
   }
@@ -581,6 +620,9 @@
       <button class="icon-btn only-narrow" id="newChatTop" type="button" aria-label="Neues Gespräch" title="Neues Gespräch">
         <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
       </button>
+      <button class="icon-btn only-fullpage" id="toSidebar" type="button" aria-label="Als Seitenleiste neben der Website" title="Als Seitenleiste neben der Website">
+        <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+      </button>
       <button class="icon-btn only-panel" id="fullPage" type="button" aria-label="Als ganze Seite öffnen" title="Als ganze Seite öffnen">
         <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
       </button>
@@ -617,14 +659,17 @@
 // browser's localStorage only. All URLs are relative so the page works
 // under a sub-path (https://thbw.hadw-bw.de/chat/).
 
+const EMBEDDED = document.documentElement.classList.contains('embedded');
 const PANEL = document.documentElement.classList.contains('panel');
-// In the side panel the site itself is the archive: same-origin links, and a
-// click opens the letter in the middle of the page instead (openInSite).
-const LETTER_URL = PANEL ? '/brief/' : 'https://thbw.hadw-bw.de/brief/';
+const SITE = PANEL || document.documentElement.classList.contains('fullpage'); // the site takes our messages
+// Inside the THBW site (side panel or the whole page /chat) the site itself is
+// the archive: same-origin links, and a click opens the letter in the site
+// (the side panel: in the middle of the page) instead of a new tab.
+const LETTER_URL = EMBEDDED ? '/brief/' : 'https://thbw.hadw-bw.de/brief/';
 const LOGIN_URL = '/login';       // the THBW website's login page (same origin as /chat/)
 const HISTORY_TURNS = 3;          // question/answer pairs sent for follow-ups, as before
 const HISTORY_CHARS = 2000;       // the server keeps 700 per entry (sanitizeHistory)
-const CARDS_SHOWN = 8;            // cited-letter cards before "show all"
+const CARDS_SHOWN = document.documentElement.classList.contains('panel') ? 5 : 8; // cited letters before "show all"
 
 const $ = (id) => document.getElementById(id);
 const app = $('app'), thread = $('thread'), scroller = $('scroller'), input = $('input'), sendBtn = $('send');
@@ -642,6 +687,8 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+  liste: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+  side: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   brief: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/>',
   ort: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
@@ -1056,7 +1103,7 @@ function buildLists(turn) {
     });
     box.appendChild(det);
     // Side panel: the whole list goes into the site's own list in the middle.
-    if (PANEL && l.letters.length) {
+    if (SITE && l.letters.length) {
       const b = el('button', 'to-list');
       b.type = 'button';
       b.innerHTML = `${icon('list')}<span>In der Briefliste zeigen</span>`;
@@ -1132,8 +1179,20 @@ function buildCites(turn) {
   const box = el('div', 'cites');
   if (turn.cited.length) {
     box.appendChild(el('div', 'cites-head', `Zitierte Briefe (${turn.cited.length})`));
-    const grid = el('div', 'cite-grid');
-    const card = (s) => {
+    const grid = el('div', PANEL ? 'cite-rows' : 'cite-grid');
+    // The side panel lists one line per letter, as the site's lists do.
+    const row = (s) => {
+      const c = el('a', 'cite-row');
+      c.href = LETTER_URL + s.id;
+      c.dataset.id = s.id;
+      if (s.regest) c.title = s.regest;
+      c.appendChild(el('b', null, `Brief ${s.id}`));
+      if (s.intern) c.appendChild(internTag());
+      const meta = [s.date, s.place].filter(Boolean).join(', ');
+      c.appendChild(document.createTextNode(`: ${[meta, (s.who || '').replace(/ → /g, ' an ')].filter(Boolean).join('. ')}`));
+      return c;
+    };
+    const card = PANEL ? row : (s) => {
       const c = el('a', 'cite-card');
       c.href = LETTER_URL + s.id;
       c.target = '_blank';
@@ -1650,7 +1709,7 @@ function finalTurn(e, ms) {
       note: l.note ? String(l.note) : '',
       total: Number(l.total) || l.letters.length,
       truncated: Boolean(l.truncated),
-      letters: l.letters.map((x) => ({ id: String(x.id), date: x.date || '', from: x.from || '', to: x.to || '', ...(x.src ? { src: String(x.src) } : {}), ...(x.intern ? { intern: true } : {}) })),
+      letters: l.letters.map((x) => ({ id: String(x.id), date: x.date || '', ...(x.place ? { place: String(x.place) } : {}), from: x.from || '', to: x.to || '', ...(x.src ? { src: String(x.src) } : {}), ...(x.intern ? { intern: true } : {}) })),
       related: (Array.isArray(l.related) ? l.related : []).filter((r) => r && r.variant).map((r) => ({ subject: r.subject ? String(r.subject) : '', variant: String(r.variant), letters: Number(r.letters) || 0 })),
     })),
   };
@@ -1777,7 +1836,7 @@ let ctxOff = '';      // the context the visitor removed with ×, until the page
 const ctxKey = (c) => (c ? `${c.kind}|${c.id}|${c.label}` : '');
 const activeCtx = () => (pageCtx && ctxKey(pageCtx) !== ctxOff ? pageCtx : null);
 function toSite(msg) {
-  if (PANEL) window.parent.postMessage({ from: 'thbw-assistent', ...msg }, location.origin);
+  if (SITE) window.parent.postMessage({ from: 'thbw-assistent', ...msg }, location.origin);
 }
 function cleanCtx(c) {
   if (!c || typeof c !== 'object' || !CTX_KINDS.includes(c.kind)) return null;
@@ -1812,7 +1871,7 @@ function markHere() {
   if (!PANEL) return;
   thread.querySelectorAll('.here').forEach((n) => n.classList.remove('here'));
   if (!pageCtx) return;
-  if (pageCtx.kind === 'brief') thread.querySelectorAll(`a.ref[data-id="${pageCtx.id}"], .cite-card[data-id="${pageCtx.id}"]`).forEach((n) => n.classList.add('here'));
+  if (pageCtx.kind === 'brief') thread.querySelectorAll(`a.ref[data-id="${pageCtx.id}"], .cite-card[data-id="${pageCtx.id}"], .cite-row[data-id="${pageCtx.id}"]`).forEach((n) => n.classList.add('here'));
   if (pageCtx.kind === 'liste') thread.querySelectorAll(`.to-list[data-list="${pageCtx.id}"]`).forEach((n) => n.classList.add('here'));
 }
 // The answer as plain text, for the collapsed bar on phones.
@@ -1820,6 +1879,21 @@ const plain = (md) => md.replace(/[*_`#>|]+/g, ' ').replace(/\s+/g, ' ').trim();
 function tellState() {
   const t = conv && conv.turns.length ? conv.turns[conv.turns.length - 1] : null;
   toSite({ type: 'state', running: Boolean(running), q: t ? t.q.slice(0, 200) : '', a: t && t.text ? plain(t.text).slice(0, 240) : '' });
+}
+if (SITE) {
+  // A click on a cited letter opens it in the site (side panel: in the middle;
+  // whole page: back to the page with the side panel); Ctrl/Cmd-click or the
+  // middle button still open /brief/N in a new tab.
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-id]');
+    if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const row = a.closest('.turn');
+    const turn = row && conv ? conv.turns[Number(row.dataset.index)] : null;
+    const src = turn ? turn.cited.find((x) => x.id === a.dataset.id) : null;
+    toSite({ type: 'open', id: a.dataset.id, quote: (src && src.quote) || '' });
+  });
+  $('toSidebar').addEventListener('click', () => toSite({ type: 'sidebar' }));
 }
 if (PANEL) {
   window.addEventListener('message', (e) => {
@@ -1835,18 +1909,10 @@ if (PANEL) {
       if (!coarse) input.focus();
     } else if (m.type === 'session') {
       checkSession();
+    } else if (m.type === 'layout') {
+      // phone: the panel is a sheet; its grip sets the height, so no "whole page" button
+      document.documentElement.classList.toggle('sheet', m.sheet === true);
     }
-  });
-  // A click on a cited letter opens it in the middle; Ctrl/Cmd-click or the
-  // middle button still open /brief/N in a new tab.
-  document.addEventListener('click', (e) => {
-    const a = e.target.closest('a[data-id]');
-    if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    const row = a.closest('.turn');
-    const turn = row && conv ? conv.turns[Number(row.dataset.index)] : null;
-    const src = turn ? turn.cited.find((x) => x.id === a.dataset.id) : null;
-    toSite({ type: 'open', id: a.dataset.id, quote: (src && src.quote) || '' });
   });
   $('fullPage').addEventListener('click', () => toSite({ type: 'fullpage' }));
   $('closePanel').addEventListener('click', () => toSite({ type: 'close' }));
