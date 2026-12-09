@@ -156,5 +156,11 @@ const long = "Erster Abschnitt der Antwort. ".repeat(10); // > 200 chars
   const out = await agent.run("Frage");
   check(out.trace.length === 8 && out.answer === "Antwort." && client.calls() === 2, `10: 12 calls in one message, ${out.trace.length} run, the rest refused`);
 }
+{
+  // 11. an answer naming a letter no tool returned goes back into the loop once: the tool runs, then the answer
+  const { agent, client } = await agentWith([["Brief 18494 ist ein Brief über X."], [read], ["Laut Regest: Olevian dankt (Brief 18494)."]]);
+  const out = await agent.run("Fasse den Brief 18494 zusammen.", [{ role: "user", content: "vorher" }, { role: "assistant", content: "Antwort" }]);
+  check(out.trace.length === 1 && out.trace[0].tool === "read_letter" && /Olevian dankt/.test(out.answer) && !out.citationRetry && client.calls() === 3, "11: ungrounded letter number sends the model to the tools first");
+}
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exit(failures ? 1 : 0);
