@@ -9,7 +9,8 @@
 // which makes it unusable for archive-wide batch jobs.
 //
 //   LLM_PROVIDER          chat provider: deepseek (default) | zhipu | netways |
-//                         netways-gptoss | custom (production: netways)
+//                         netways-qwen4 | netways-gptoss | custom
+//                         (production: netways-qwen4, see .env.production.example)
 //   LLM_BATCH_PROVIDER    batch provider (default: same as LLM_PROVIDER)
 //   LLM_BASE_URL / LLM_API_KEY / CHAT_MODEL   overrides (custom provider needs all)
 //   LLM_THINKING          deepseek chat role: disabled (default) | low | high | max
@@ -23,14 +24,18 @@
 import OpenAI from "openai";
 
 // Netways Managed AI (the academy's hosted vLLM, OpenAI-compatible, key
-// NETWAYS_API_KEY): Qwen3.8-27B with thinking off answers in ~1 s and is the
-// batch workhorse; openai/gpt-oss-20b (reasoning_effort low) is the second
-// endpoint. Both are rate limited by the portal's Global Rate Limits — the
-// batch code backs off on 429.
+// NETWAYS_API_KEY): Qwen/Qwen4-35B-A3B (262k context, offered since
+// 2026-12) and Qwen3.8-27B, both with thinking off by the Qwen chat
+// template's enable_thinking (Qwen4 thinks by default: 29 reasoning tokens
+// for a one-word answer, none with enable_thinking false; measured
+// 2026-12-09); openai/gpt-oss-20b (reasoning_effort low) is the third. All
+// are rate limited per model by the portal's Global Rate Limits; the batch
+// code backs off on 429.
 const PROVIDERS = {
   deepseek: { baseURL: "https://api.deepseek.com", keyVar: "DEEPSEEK_API_KEY", model: "deepseek-flash" },
   zhipu: { baseURL: "https://open.bigmodel.cn/api/paas/v4", keyVar: "ZHIPU_API_KEY", model: "glm-5.3-flash" },
   netways: { baseURL: "https://api.ai.nws.netways.de/qwen/v1", keyVar: "NETWAYS_API_KEY", model: "Qwen/Qwen3.8-27B" },
+  "netways-qwen4": { baseURL: "https://api.ai.nws.netways.de/v1", keyVar: "NETWAYS_API_KEY", model: "Qwen/Qwen4-35B-A3B" },
   "netways-gptoss": { baseURL: "https://api.ai.nws.netways.de/v1", keyVar: "NETWAYS_API_KEY", model: "openai/gpt-oss-20b" },
 };
 
@@ -85,8 +90,8 @@ export function createLlm({ role = "chat" } = {}) {
     extra = think === "disabled" ? { thinking: { type: "disabled" } } : { thinking: { type: "enabled" }, reasoning_effort: think };
   } else if (name === "zhipu") {
     extra = { reasoning_effort: process.env.LLM_REASONING || "low" };
-  } else if (name === "netways") {
-    // vLLM Qwen3 chat template: thinking off unless LLM_THINKING asks for it.
+  } else if (name === "netways" || name === "netways-qwen4") {
+    // vLLM Qwen chat template: thinking off unless LLM_THINKING asks for it.
     extra = { chat_template_kwargs: { enable_thinking: role !== "batch" && (process.env.LLM_THINKING || "disabled") !== "disabled" } };
   } else if (name === "netways-gptoss") {
     extra = { reasoning_effort: role === "batch" ? "low" : process.env.LLM_THINKING && process.env.LLM_THINKING !== "disabled" ? process.env.LLM_THINKING : "low" };
@@ -101,7 +106,7 @@ export function createBatchPool() {
   if (process.env.LLM_BATCH_PROVIDER) return [createLlm({ role: "batch" })];
   const pool = [];
   for (const name of Object.keys(PROVIDERS)) {
-    if (name === "netways-gptoss") continue; // same GPU and rate limit as netways
+    if (name !== "netways" && name.startsWith("netways")) continue; // one Netways model per pool: LLM_BATCH_PROVIDER picks it
     if (!process.env[PROVIDERS[name].keyVar]) continue;
     const saved = process.env.LLM_BATCH_PROVIDER;
     process.env.LLM_BATCH_PROVIDER = name;

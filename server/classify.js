@@ -58,9 +58,14 @@ const PARTIAL_MIN = 0.9;
 const ESTIMATE_AFTER = 200;
 // Letters per second a background job reads, for the estimate shown before
 // a run is confirmed. A job of at least ESTIMATE_AFTER letters records its
-// own rate per model in classify/throughput.json; until one has, this
-// measured default applies (CLASSIFY_RATE overrides it).
-const DEFAULT_RATE = Number(process.env.CLASSIFY_RATE || 1.1);
+// own rate per model in classify/throughput.json; until one has, these
+// measured defaults apply (CLASSIFY_RATE overrides them). Measured
+// 2026-12-09 on Netways with 8 requests at once: Qwen4-35B-A3B 41 letters/s
+// over 2,000 regests (no rate limit reached); Qwen3.8-27B is held by its
+// account limit of about 100,000 tokens a minute (1.1 letters/s on
+// 2026-09-28 at a third of that limit, about 3 letters/s now).
+const DEFAULT_RATES = { "Qwen/Qwen4-35B-A3B": 35, "Qwen/Qwen3.8-27B": 3, "deepseek-flash": 10 };
+const DEFAULT_RATE = 1.1;
 // A confirmation offer stays valid this long.
 const PENDING_TTL_MS = 60 * 60_000;
 // DeepSeek throttles per account by REQUESTS, not tokens: the first ~50 calls
@@ -72,7 +77,7 @@ const CONCURRENCY = Number(process.env.CLASSIFY_CONCURRENCY || 40);
 // reached"): the test account sustains ~1.1 letters/s, about 26k tokens/min,
 // whatever the concurrency (measured 2026-09-28; a full archive ~4.5 h). At
 // 40 in flight every retry hit 429 and the job aborted; 8 plus the 429 wait holds.
-const PROVIDER_MAX = { netways: Number(process.env.NETWAYS_CONCURRENCY || 8) };
+const PROVIDER_MAX = { netways: Number(process.env.NETWAYS_CONCURRENCY || 8), "netways-qwen4": Number(process.env.NETWAYS_CONCURRENCY || 8) };
 const BATCH = Number(process.env.CLASSIFY_BATCH || 10);
 const REGEST_MAX_CHARS = 3000;
 const GROUPS_MAX = 60;
@@ -323,7 +328,7 @@ export function createClassifier({ records, scopeName = "public", dataDir, llms,
       const r = JSON.parse(await readFile(throughputFile, "utf8"))[model];
       if (r?.lettersPerSecond > 0) return { lettersPerSecond: r.lettersPerSecond, measured: r.measuredAt, letters: r.letters };
     } catch { /* no measurement yet */ }
-    return { lettersPerSecond: DEFAULT_RATE, measured: null };
+    return { lettersPerSecond: Number(process.env.CLASSIFY_RATE) || DEFAULT_RATES[model] || DEFAULT_RATE, measured: null };
   }
   async function recordRate(job) {
     const secs = (Date.parse(job.finished) - Date.parse(job.started)) / 1000;
