@@ -9,8 +9,10 @@
 // settled on) keep every passage reachable and let the server show the
 // *matching* passage as evidence instead of the first 1,500 chars.
 //
-// Public letters only — internal transcriptions never get a vector: a letter
-// must be `offen` in fulltext.jsonl and in corpus.jsonl.
+// Every letter of the corpus, intern ones too: logged-in visitors search
+// all letters (decided 2026-11-27); the server keeps passages of non-public
+// letters away from guests (server/scope.js). A data dir built with
+// PUBLIC_ONLY=1 holds only offen letters, so only those are chunked there.
 //
 // Output: chunks.jsonl (chunk i ↔ vector i in chunk_embeddings.bin) +
 // chunk_embeddings.meta.json + chunk_embeddings.keys.json. Incremental and
@@ -67,11 +69,11 @@ async function legacyKeys(dir, meta, rows) {
 }
 
 async function main() {
-  const publicIds = new Set((await readCorpus(DATA_DIR)).filter((r) => r.sichtbar === "offen").map((r) => String(r.id)));
+  const corpusIds = new Set((await readCorpus(DATA_DIR)).map((r) => String(r.id)));
   const lines = [];
   let letters = 0;
   for (const r of await readJsonl(path.join(DATA_DIR, "fulltext.jsonl"))) {
-    if (r.sichtbar !== "offen" || !publicIds.has(String(r.id))) continue;
+    if (!corpusIds.has(String(r.id))) continue;
     letters++;
     for (const [kind, text] of [
       ["volltext", r.volltext],
@@ -84,7 +86,7 @@ async function main() {
     }
   }
   const content = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
-  console.log(`Chunked ${letters} public letters into ${lines.length} chunks.`);
+  console.log(`Chunked ${letters} letters into ${lines.length} chunks.`);
 
   // Vectors first (the old chunks.jsonl is still a reuse source), then the
   // chunk file they belong to.
