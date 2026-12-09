@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { redactRefs, referencedIds } from "../scripts/publicData.js";
 
 const hidden = new Set(["31028", "13235", "60229"]);
@@ -30,7 +31,7 @@ test("references to non-public letters are masked, everything else stays", () =>
 
 test("buildIndex reuses unchanged vectors and embeds only new texts", async () => {
   const { execFileSync } = await import("node:child_process");
-  const root = path.join(import.meta.dirname, "..");
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
   const src = await mkdtemp(path.join(tmpdir(), "vec-src-"));
   const dst = await mkdtemp(path.join(tmpdir(), "vec-dst-"));
   const dim = 4;
