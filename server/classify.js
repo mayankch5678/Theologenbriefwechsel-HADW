@@ -62,9 +62,9 @@ const ESTIMATE_AFTER = 200;
 // measured defaults apply (CLASSIFY_RATE overrides them). Measured
 // 2026-12-09 on Netways with 8 requests at once: Qwen4-35B-A3B 41 letters/s
 // over 2,000 regests (no rate limit reached); Qwen3.8-27B is held by its
-// account limit of about 100,000 tokens a minute (1.1 letters/s on
-// 2026-09-28 at a third of that limit, about 3 letters/s now).
-const DEFAULT_RATES = { "Qwen/Qwen4-35B-A3B": 35, "Qwen/Qwen3.8-27B": 3, "deepseek-flash": 10 };
+// account limit (1.1 letters/s on 2026-09-28; 0.14 letters/s on 2026-12-09
+// while another process used the same account), so its default is 1.
+const DEFAULT_RATES = { "Qwen/Qwen4-35B-A3B": 35, "Qwen/Qwen3.8-27B": 1 };
 const DEFAULT_RATE = 1.1;
 // A confirmation offer stays valid this long.
 const PENDING_TTL_MS = 60 * 60_000;
