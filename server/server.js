@@ -8,7 +8,7 @@
 // citations (thbw.hadw-bw.de URL + regest/CMIF excerpt) so a researcher can
 // trace back to and cross-check the original archive record.
 
-import { DATA_DIR, PUBLIC_ONLY, PRODUCTION, ROOT } from "./config.js";
+import { DATA_DIR, PRODUCTION, ROOT } from "./config.js";
 import express from "express";
 import cors from "cors";
 import { readFile } from "node:fs/promises";
@@ -22,7 +22,8 @@ import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
 import { createAbuseGuard } from "./abuse.js";
-import { createEditorAuth } from "./editor.js";
+import { createLoginCheck } from "./login.js";
+import { buildGuestView, checkGuestView } from "./scope.js";
 import { AGENT_LOG, AGENT_LOG_FILE, logAgentRun } from "./agentLog.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -89,28 +90,35 @@ const PORT = Number(process.env.PORT || 5055);
 
 const deepseek = llm.client; // name kept: the generation calls below predate the provider switch
 
+// The full corpus (every letter, offen and intern) and its vectors; row i of
+// embeddings.bin belongs to records[i].
 let records = [];
 let vectors = null;
 let dim = 0;
-// Indices of the records that may ever be returned: everything except
-// sichtbar === "intern". Retrieval only ever walks this list, so internal
-// letters cannot leak into an answer or a citation on any path.
-let publicIndices = [];
-// Normalized keyword subject -> public record indices carrying it.
-let subjectIndex = new Map();
-// Normalized sender/recipient name -> public record indices. Person names
-// never were in the keyword path — "Welche Briefe schrieb X an Y?" used to
-// rely on embeddings alone and scored 0% recall whenever the canonical name
-// carries brackets, titles or is a collective ("[Ludwig, Herzog von
-// Württemberg]", "Württembergische Theologen").
-let senderIndex = new Map();
-let recipientIndex = new Map();
-// Year (from dateIso) -> public record indices. "Welche Briefe stammen aus
-// dem Jahr 1563?" is a database filter, not a similarity search — top-K
-// retrieval structurally cannot enumerate 384 letters (§6.7).
-let yearIndex = new Map();
-// Letter id ("18494") -> public record index, for direct-lookup questions.
-let briefIdIndex = new Map();
+// The two retrieval scopes over it (server/scope.js): `public` for guests,
+// `all` for visitors logged in to THBW. Every retrieval path walks only its
+// scope's indices and reads only its scope's (for guests: masked) records,
+// so an intern letter cannot reach a guest's answer or citation on any path.
+// Per scope (buildScope below):
+//   indices        record indices the scope may return
+//   recs           records as the scope shows them (guests: references to
+//                  non-public letters masked)
+//   subjectIndex   normalized keyword subject -> indices carrying it
+//   senderIndex / recipientIndex  normalized name -> indices. Person names
+//                  never were in the keyword path — "Welche Briefe schrieb X
+//                  an Y?" used to rely on embeddings alone and scored 0%
+//                  recall whenever the canonical name carries brackets,
+//                  titles or is a collective ("[Ludwig, Herzog von
+//                  Württemberg]", "Württembergische Theologen").
+//   yearIndex      year (from dateIso) -> indices. "Welche Briefe stammen aus
+//                  dem Jahr 1563?" is a database filter, not a similarity
+//                  search — top-K retrieval structurally cannot enumerate 384
+//                  letters (§6.7).
+//   briefIdIndex   letter id ("18494") -> index, for direct-lookup questions
+//   regestIndex / regestStems  see indexRegestWords
+const scopes = { public: null, all: null };
+let guestView = null; // buildGuestView(records): masked records and the mask
+let guestCheck = null; // checkGuestView's counts, for /api/health
 // Chunk index (optional): chunks[i] <-> chunkVectors[i*chunkDim ...].
 let chunks = [];
 let chunkVectors = null;
@@ -118,7 +126,8 @@ let chunkNorms = null;
 let chunkDim = 0;
 let rerankEnabled = false;
 // What the data dir says about itself (corpus.meta.json from build:corpus,
-// public-check.json from scripts/checkPublicData.js), for the guard and health.
+// data-check.json from scripts/checkData.js), for the startup checks and
+// /api/health.
 let dataInfo = {};
 
 async function loadDataInfo() {
@@ -126,7 +135,26 @@ async function loadDataInfo() {
     const file = path.join(DATA_DIR, name);
     return existsSync(file) ? JSON.parse(await readFile(file, "utf8")) : null;
   };
-  dataInfo = { corpus: await read("corpus.meta.json"), check: await read("public-check.json") };
+  dataInfo = { corpus: await read("corpus.meta.json"), check: await read("data-check.json") };
+}
+
+// The hard check of the guest scope (server/scope.js), over everything a
+// guest's tools can reach: records, transcriptions and commentary, passages.
+// The server does not start when it fails.
+async function checkGuestScope() {
+  const texts = [];
+  const ftFile = path.join(DATA_DIR, "fulltext.jsonl");
+  if (existsSync(ftFile)) {
+    for (const line of (await readFile(ftFile, "utf8")).split("\n")) {
+      if (!line) continue;
+      const r = JSON.parse(line);
+      if (!guestView.publicIds.has(String(r.id))) continue;
+      texts.push([`fulltext ${r.id}`, guestView.mask(r.volltext) || ""], [`fulltext ${r.id}`, guestView.mask(r.erlaeuterung) || ""]);
+    }
+  }
+  for (const c of chunks) if (guestView.publicIds.has(String(c.letterId))) texts.push([`chunk ${c.chunkId}`, guestView.mask(c.text) || ""]);
+  guestCheck = checkGuestView({ records, view: guestView, texts });
+  console.log(`Guest scope checked: ${guestCheck.letters} offen letters, ${guestCheck.texts} texts, no intern letter and no reference to one.`);
 }
 
 // Case- and punctuation-insensitive form used on both sides of the match.
@@ -211,47 +239,32 @@ function personForms(name) {
   return [...new Set(out)];
 }
 
-// Stemmed word -> public record indices whose regest (or editorial
-// commentary) contains it. The third deterministic path: for content
-// questions ("Welche Briefe erwähnen Gicht?") the answer key is literally
-// "the regest mentions it" — embedding cosine on short generic queries
-// scored 1% recall on exactly those letters.
-let regestIndex = new Map();
-
-// Stemmed regest+commentary text per record, for phrase checks.
-let regestStems = [];
-
-function indexRegestWords(i, text) {
-  if (!text) return;
-  const stemmed = normalize(text).split(" ").filter(Boolean).map(stemWord);
-  regestStems[i] = (regestStems[i] || "") + " " + stemmed.join(" ") + " ";
+// Stemmed word -> scope record indices whose regest (or editorial
+// commentary) contains it (regestIndex). The third deterministic path: for
+// content questions ("Welche Briefe erwähnen Gicht?") the answer key is
+// literally "the regest mentions it" — embedding cosine on short generic
+// queries scored 1% recall on exactly those letters. regestStems[i] is the
+// stemmed regest+commentary text per record, for phrase checks.
+const stemText = (text) => (text ? normalize(text).split(" ").filter(Boolean).map(stemWord) : []);
+function indexRegestWords(S, i, stemmed) {
+  if (!stemmed.length) return;
+  S.regestStems[i] = (S.regestStems[i] || "") + " " + stemmed.join(" ") + " ";
   for (const key of new Set(stemmed.filter((w) => w.length >= 3))) {
-    let bucket = regestIndex.get(key);
-    if (!bucket) regestIndex.set(key, (bucket = new Set()));
+    let bucket = S.regestIndex.get(key);
+    if (!bucket) S.regestIndex.set(key, (bucket = new Set()));
     bucket.add(i);
   }
 }
 
-async function loadIndex() {
-  const raw = await readFile(path.join(DATA_DIR, "corpus.jsonl"), "utf8");
-  records = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  // The public service must not even hold intern letters (PUBLIC_ONLY=1
-  // build, checked by scripts/checkPublicData.js); refuse a data dir that does.
-  if (PUBLIC_ONLY) {
-    const notOffen = records.filter((r) => r.sichtbar !== "offen").length;
-    if (!dataInfo.corpus?.publicOnly || notOffen) {
-      throw new Error(
-        `PUBLIC_ONLY=1 but ${DATA_DIR} is not a public-only build ` +
-          `(corpus.meta.json publicOnly=${dataInfo.corpus?.publicOnly}, ${notOffen} records not offen). ` +
-          `Build it with PUBLIC_ONLY=1 (scripts/refresh-data.sh).`
-      );
-    }
-  }
-
-  publicIndices = [];
-  subjectIndex = new Map();
-  senderIndex = new Map();
-  recipientIndex = new Map();
+// The lookup tables of one scope (see `scopes` above). `share` is a scope
+// built earlier over the same records: a record object both scopes hold
+// unchanged reuses its stemmed text.
+function buildScope(name, recs, indices, share = null) {
+  const S = {
+    name, recs, indices,
+    subjectIndex: new Map(), senderIndex: new Map(), recipientIndex: new Map(),
+    yearIndex: new Map(), briefIdIndex: new Map(), regestIndex: new Map(), regestStems: [],
+  };
   const addTo = (index, name, i) => {
     for (const form of personForms(name)) {
       let bucket = index.get(form);
@@ -259,32 +272,56 @@ async function loadIndex() {
       bucket.push(i);
     }
   };
-  for (let i = 0; i < records.length; i++) {
-    if (records[i].sichtbar === "intern") continue;
-    publicIndices.push(i);
+  for (const i of indices) {
+    const r = recs[i];
     // Display labels plus the editors' synonym ring (Latin / early-modern
     // variant labels carried in subjectVariants) — a question phrased in a
     // period form still reaches the letters tagged with the modern label.
-    const labels = [...(records[i].keywordSubjects || []), ...(records[i].subjectVariants || [])];
+    const labels = [...(r.keywordSubjects || []), ...(r.subjectVariants || [])];
     for (const subject of labels) {
       for (const form of subjectForms(subject)) {
-        let bucket = subjectIndex.get(form);
-        if (!bucket) subjectIndex.set(form, (bucket = []));
+        let bucket = S.subjectIndex.get(form);
+        if (!bucket) S.subjectIndex.set(form, (bucket = []));
         bucket.push(i);
       }
     }
-    for (const name of records[i].senders || []) addTo(senderIndex, name, i);
-    for (const name of records[i].recipients || []) addTo(recipientIndex, name, i);
-    if (records[i].dateIso) {
-      const year = records[i].dateIso.slice(0, 4);
-      let bucket = yearIndex.get(year);
-      if (!bucket) yearIndex.set(year, (bucket = []));
+    for (const name of r.senders || []) addTo(S.senderIndex, name, i);
+    for (const name of r.recipients || []) addTo(S.recipientIndex, name, i);
+    if (r.dateIso) {
+      const year = r.dateIso.slice(0, 4);
+      let bucket = S.yearIndex.get(year);
+      if (!bucket) S.yearIndex.set(year, (bucket = []));
       bucket.push(i);
     }
-    briefIdIndex.set(String(records[i].id), i);
-    if (!records[i].regestSynthetic) indexRegestWords(i, records[i].regest);
-    indexRegestWords(i, records[i].erlaeuterung);
+    S.briefIdIndex.set(String(r.id), i);
+    if (share && share.recs[i] === r && share.stemmed[i]) {
+      for (const st of share.stemmed[i]) indexRegestWords(S, i, st);
+    } else {
+      const parts = [r.regestSynthetic ? [] : stemText(r.regest), stemText(r.erlaeuterung)];
+      for (const st of parts) indexRegestWords(S, i, st);
+      (S.stemmed ||= [])[i] = parts;
+    }
   }
+  if (share) delete share.stemmed; // only needed while the second scope is built
+  return S;
+}
+
+async function loadIndex() {
+  const raw = await readFile(path.join(DATA_DIR, "corpus.jsonl"), "utf8");
+  records = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  if (dataInfo.corpus?.publicOnly) {
+    throw new Error(
+      `${DATA_DIR} is a public-only build (corpus.meta.json publicOnly=true). Logged-in visitors search every letter, ` +
+        `so the service needs a full build: scripts/refresh-data.sh (Docs/DEPLOYMENT.md).`
+    );
+  }
+
+  // Guests: masked copies of the public records, checked before anything
+  // is served (server/scope.js).
+  guestView = buildGuestView(records);
+  const allIndices = records.map((_, i) => i);
+  scopes.all = buildScope("all", records, allIndices);
+  scopes.public = buildScope("public", guestView.recs, guestView.indices, scopes.all);
 
   const meta = JSON.parse(await readFile(path.join(DATA_DIR, "embeddings.meta.json"), "utf8"));
   dim = meta.dim;
@@ -298,9 +335,9 @@ async function loadIndex() {
     );
   }
   console.log(
-    `Loaded ${records.length} letters (${publicIndices.length} retrievable, ` +
-      `${records.length - publicIndices.length} internal and excluded), ` +
-      `${subjectIndex.size} keyword subjects, ${dim}-dim embeddings (model: ${meta.model}).`
+    `Loaded ${records.length} letters: guests search ${scopes.public.indices.length} (offen), ` +
+      `logged-in visitors all ${scopes.all.indices.length}; ` +
+      `${scopes.all.subjectIndex.size} keyword subjects, ${dim}-dim embeddings (model: ${meta.model}).`
   );
 }
 
@@ -359,8 +396,8 @@ async function embedQuery(text) {
 }
 
 // Scores exactly the candidate records handed in and returns them ranked by
-// cosine similarity, best first. Candidates always come from publicIndices.
-function rankByCosine(queryVec, candidateIndices) {
+// cosine similarity, best first. Candidates always come from S.indices.
+function rankByCosine(S, queryVec, candidateIndices) {
   let qNorm = 0;
   for (let d = 0; d < dim; d++) qNorm += queryVec[d] * queryVec[d];
   qNorm = Math.sqrt(qNorm);
@@ -375,7 +412,7 @@ function rankByCosine(queryVec, candidateIndices) {
       vNorm += v * v;
     }
     const score = vNorm > 0 && qNorm > 0 ? dot / (Math.sqrt(vNorm) * qNorm) : 0;
-    return { index: i, record: records[i], score };
+    return { index: i, record: S.recs[i], score };
   });
 
   hits.sort((a, b) => b.score - a.score);
@@ -383,8 +420,9 @@ function rankByCosine(queryVec, candidateIndices) {
 }
 
 // Best-matching transcription/commentary passage per letter among the top
-// chunks. Returns Map<record index, {score, text, kind}>.
-function rankChunks(queryVec) {
+// chunks of the scope's letters. Returns Map<record index, {score, text, kind}>;
+// guests get the passage with references to non-public letters masked.
+function rankChunks(S, queryVec) {
   const best = new Map();
   if (!chunkVectors || !chunks.length) return best;
   let qNorm = 0;
@@ -400,9 +438,10 @@ function rankChunks(queryVec) {
   scored.sort((a, b) => b.score - a.score);
   for (const { i, score } of scored.slice(0, CHUNK_TOP_K)) {
     const c = chunks[i];
-    const idx = briefIdIndex.get(String(c.letterId));
-    if (idx === undefined) continue; // not a public letter
-    if (!best.has(idx) || best.get(idx).score < score) best.set(idx, { score, text: c.text, kind: c.kind });
+    const idx = S.briefIdIndex.get(String(c.letterId));
+    if (idx === undefined) continue; // not a letter of this scope
+    const text = S.name === "public" ? guestView.mask(c.text) : c.text;
+    if (!best.has(idx) || best.get(idx).score < score) best.set(idx, { score, text, kind: c.kind });
   }
   return best;
 }
@@ -441,7 +480,7 @@ async function applyRerank(query, hits) {
 // question, or the question appears inside it (both normalized). Matching in
 // both directions catches "Briefe zum Augsburger Reichstag?" as well as a bare
 // "Reichstag" query. Returns public record indices plus the subjects that hit.
-function matchSubjects(query) {
+function matchSubjects(S, query) {
   const q = normalize(query);
   if (!q) return { indices: [], subjects: [], droppedSubjects: [] };
 
@@ -451,7 +490,7 @@ function matchSubjects(query) {
 
   const paddedStem = ` ${stemPhrase(query)} `;
   const candidates = [];
-  for (const [form, bucket] of subjectIndex) {
+  for (const [form, bucket] of S.subjectIndex) {
     if (
       padded.includes(` ${form} `) ||
       paddedStem.includes(` ${form} `) ||
@@ -511,13 +550,13 @@ function matchPersonSide(index, padded) {
 // matched name is treated like a subject: genus-sized buckets are dropped,
 // and bare single-word forms ("beste" could be a surname) are ignored —
 // too ambiguous without a second name to intersect with.
-function matchPersons(query) {
+function matchPersons(S, query) {
   const q = normalize(query);
   if (!q) return { indices: [], persons: [] };
   const padded = ` ${q} `;
 
-  const senders = matchPersonSide(senderIndex, padded);
-  const recipients = matchPersonSide(recipientIndex, padded);
+  const senders = matchPersonSide(S.senderIndex, padded);
+  const recipients = matchPersonSide(S.recipientIndex, padded);
   const union = (kept) => {
     const s = new Set();
     for (const c of kept) for (const i of c.bucket) s.add(i);
@@ -549,7 +588,7 @@ function matchPersons(query) {
 // that yields nothing and there were several terms, fall back to any term
 // (OR). Buckets larger than MAX_SUBJECT_BUCKET are genus words and are
 // dropped, exactly like generic subjects.
-function matchRegest(query) {
+function matchRegest(S, query) {
   const terms = [
     ...new Set(
       normalize(query)
@@ -563,9 +602,9 @@ function matchRegest(query) {
   // "Gichtanfall". A term also matches index keys it is a prefix of (bounded
   // so "traum" does not reach absurd lengths).
   const bucketFor = (t) => {
-    const out = new Set(regestIndex.get(t) || []);
+    const out = new Set(S.regestIndex.get(t) || []);
     if (t.length >= 4) {
-      for (const [key, bucket] of regestIndex) {
+      for (const [key, bucket] of S.regestIndex) {
         if (key !== t && key.length <= t.length + 12 && key.startsWith(t)) for (const i of bucket) out.add(i);
       }
     }
@@ -588,7 +627,7 @@ function matchRegest(query) {
   // merely mention Heidelberg and some other catechism.
   if (usable.length > 1) {
     const phrase = ` ${usable.map((b) => b.t).join(" ")} `;
-    result = result.filter((i) => (regestStems[i] || "").includes(phrase));
+    result = result.filter((i) => (S.regestStems[i] || "").includes(phrase));
   }
   if (result.length > MAX_SUBJECT_BUCKET) {
     droppedTerms.push(`${usable.map((b) => b.t).join("+")} (${result.length} letters, generic)`);
@@ -600,13 +639,13 @@ function matchRegest(query) {
 // Deterministic year filter. Only fires on explicitly date-shaped phrasing
 // ("aus dem Jahr 1563", "datiert 1563") — a bare year in a question usually
 // qualifies a subject or an edition, not a date filter.
-function matchYears(query) {
+function matchYears(S, query) {
   if (!/\bjahr\w*\b|\bdatiert\b/i.test(query)) return { indices: [], years: [] };
   const years = [...new Set([...query.matchAll(/\b(1[4-6]\d\d)\b/g)].map((m) => m[1]))];
   const indices = new Set();
   const matched = [];
   for (const y of years) {
-    const bucket = yearIndex.get(y);
+    const bucket = S.yearIndex.get(y);
     if (!bucket) continue;
     matched.push(y);
     for (const i of bucket) indices.add(i);
@@ -620,18 +659,18 @@ function matchYears(query) {
 // whole retrieval short-circuits to empty — answering a question about a
 // nonexistent letter with 30 similar-sounding ones invites the model to
 // pretend (the Brief-99999 failure).
-function matchBriefIds(query) {
+function matchBriefIds(S, query) {
   const refs = [...query.matchAll(/\bbrief\w*\s+(?:nr\.?\s*)?(\d{3,6})\b/gi)].map((m) => m[1]);
   if (!refs.length) return { indices: [], refs: [], unresolved: false };
   const indices = [];
   for (const id of refs) {
-    const i = briefIdIndex.get(id);
+    const i = S.briefIdIndex.get(id);
     if (i !== undefined) indices.push(i);
   }
   return { indices, refs, unresolved: indices.length === 0 };
 }
 
-// Hybrid retrieval over public records only. There is no either/or: both
+// Hybrid retrieval over the records of one scope. There is no either/or: both
 // retrievers always run. Every letter carrying a matched keyword subject
 // (uncapped) is unioned with the embedding top-K, deduplicated by letter id,
 // and the merged set is ranked by cosine similarity, then cut at MIN_SCORE.
@@ -648,7 +687,7 @@ const AGGREGATE_RE = /\b(wie ?viele|wieviel|anzahl|insgesamt|die meisten|am häu
 const AGGREGATE_ANSWER =
   "Diese Frage betrifft das gesamte Archiv (Zählung oder Statistik) und kann aus einzelnen Briefen nicht beantwortet werden. Für Zahlen über den Gesamtbestand nutzen Sie bitte die Suche und Filter der ThBw-Datenbank.";
 
-function retrieve(queryVec, message) {
+function retrieve(S, queryVec, message) {
   if (AGGREGATE_RE.test(message)) {
     return {
       hits: [],
@@ -665,7 +704,7 @@ function retrieve(queryVec, message) {
       belowFloor: 0,
     };
   }
-  const briefIds = matchBriefIds(message);
+  const briefIds = matchBriefIds(S, message);
   if (briefIds.unresolved) {
     // The question asked for specific letters that don't (publicly) exist —
     // nothing else can be the right answer.
@@ -689,12 +728,12 @@ function retrieve(queryVec, message) {
   const idLookup = briefIds.indices.length > 0;
   const { indices, subjects, droppedSubjects, matchCount } = idLookup
     ? { indices: [], subjects: [], droppedSubjects: [], matchCount: new Map() }
-    : matchSubjects(message);
+    : matchSubjects(S, message);
   const { indices: personIndices, persons, exact: exactCorrespondence } = idLookup
     ? { indices: [], persons: [], exact: false }
-    : matchPersons(message);
-  const { indices: yearIndices, years } = idLookup ? { indices: [], years: [] } : matchYears(message);
-  const ranked = rankByCosine(queryVec, publicIndices);
+    : matchPersons(S, message);
+  const { indices: yearIndices, years } = idLookup ? { indices: [], years: [] } : matchYears(S, message);
+  const ranked = rankByCosine(S, queryVec, S.indices);
 
   const keyword = new Set([...indices, ...personIndices, ...yearIndices, ...briefIds.indices]);
   // "Letters from X to Y", "letters of 1563", "Brief 18494" are closed-form
@@ -707,12 +746,12 @@ function retrieve(queryVec, message) {
   const structured = exactCorrespondence || yearIndices.length > 0 || briefIds.indices.length > 0;
   // Regest text terms: a deterministic content path, off for closed-form
   // questions (names in a regest are not the correspondence asked for).
-  const regest = structured ? { indices: [], terms: [], droppedTerms: [] } : matchRegest(message);
+  const regest = structured ? { indices: [], terms: [], droppedTerms: [] } : matchRegest(S, message);
   for (const i of regest.indices) keyword.add(i);
   // Transcription/commentary passages: the top chunks, mapped to letters.
   // These join the embedding path (they are similarity evidence, not
   // curated matches) and carry the matching passage for the context.
-  const chunkBest = rankChunks(queryVec);
+  const chunkBest = rankChunks(S, queryVec);
   const chunkIndices = structured
     ? []
     : [...chunkBest.entries()]
@@ -1052,53 +1091,46 @@ async function generateAnswer(question, context, allowedIds, evidenceIds = [], h
   return { answer, citationRetry, refusalRetry };
 }
 
-// Behind nginx the app sees plain HTTP from the proxy; only with TRUST_PROXY
-// set to the proxy's address (Express "trust proxy": loopback, uniquelocal,
-// IPs, subnets, or a hop count) does it believe X-Forwarded-Proto, so the
-// device cookie is marked Secure on https://thbw.hadw-bw.de (server/abuse.js).
-// Limits no longer use the client address.
-function trustProxy() {
-  const v = (process.env.TRUST_PROXY || "").trim();
-  if (!v || v === "false" || v === "0") return false;
-  if (/^\d+$/.test(v)) return Number(v);
-  return v === "true" ? true : v;
-}
-
 const guard = createAbuseGuard();
-const editorAuth = createEditorAuth();
+const loginCheck = createLoginCheck();
 const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", trustProxy());
-// Served at https://thbw.hadw-bw.de/chat behind nginx, with or without the
-// prefix stripped: a request under BASE_PATH is routed as if it came to the
-// root, so both proxy setups work (the page itself uses relative URLs only).
-const BASE_PATH = (process.env.BASE_PATH ?? "/chat").replace(/\/+$/, "");
+// Served at https://thbw.hadw-bw.de/api/v1/chat/ through the THBW backend,
+// which proxies /api/v1/chat/<rest> to this server as /<rest> (prefix
+// stripped). A proxy that keeps the prefix works too: a request under
+// BASE_PATH is routed as if it came to the root. The page itself uses
+// relative URLs only.
+const BASE_PATH = (process.env.BASE_PATH ?? "/api/v1/chat").replace(/\/+$/, "");
 if (BASE_PATH) {
   app.use((req, res, next) => {
     const rest = req.url.slice(BASE_PATH.length);
     if (!req.url.startsWith(BASE_PATH) || (rest && !/^[/?]/.test(rest))) return next();
-    if (!rest.startsWith("/")) return res.redirect(301, `${BASE_PATH}/${rest}`); // "/chat" -> "/chat/"
+    if (!rest.startsWith("/")) return res.redirect(301, `${BASE_PATH}/${rest}`); // "/api/v1/chat" -> "/api/v1/chat/"
     req.url = rest;
     next();
   });
 }
 
 // The public service is same-origin (the UI and the API are both under
-// /chat), so it sends no CORS headers; local development keeps them open.
+// /api/v1/chat/), so it sends no CORS headers; local development keeps them
+// open.
 if (!PRODUCTION) app.use(cors());
 app.use(express.json({ limit: process.env.BODY_LIMIT || "512kb" }));
 app.use(guard.bodyErrors);
-// Logged-in THBW editors (server/editor.js) before the guard: they are exempt
-// from the question limit.
-app.use(editorAuth.middleware);
+// req.user from a verified THBW login token (server/login.js); it picks the
+// data scope of every request below.
+app.use(loginCheck.middleware);
 app.use(guard.middleware);
 app.use(express.static(PUBLIC_DIR));
 
-// What the page shows about the visitor: editor mode available at all, and
-// whether the THBW login token it sent belongs to an editor.
+const scopeOf = (req) => (req.user ? scopes.all : scopes.public);
+const agentOf = (req) => (req.user ? agents.all : agents.public);
+
+// What the page shows about the visitor: whether login is checked at all,
+// and the THBW account the token it sent belongs to.
 app.get("/api/session", (req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({ editorMode: editorAuth.enabled, editor: req.login.editor, loggedIn: req.login.loggedIn });
+  res.json({ login: loginCheck.enabled, user: req.user });
 });
 
 app.post("/api/chat", async (req, res) => {
@@ -1116,7 +1148,7 @@ app.post("/api/chat", async (req, res) => {
     }
 
     const queryVec = await embedQuery(searchQuery);
-    const retrieved = retrieve(queryVec, searchQuery);
+    const retrieved = retrieve(scopeOf(req), queryVec, searchQuery);
     const {
       subjects, matchedForms, droppedSubjects, persons, years, briefIdRefs,
       regestTerms, droppedRegestTerms, keywordMatches, chunkMatches, belowFloor,
@@ -1231,7 +1263,7 @@ app.post("/api/retrieve", async (req, res) => {
       if (rewritten) searchQuery = rewritten;
     }
     const queryVec = await embedQuery(searchQuery);
-    const retrieved = retrieve(queryVec, searchQuery);
+    const retrieved = retrieve(scopeOf(req), queryVec, searchQuery);
     const { subjects, droppedSubjects, persons, years, briefIdRefs, regestTerms, droppedRegestTerms, keywordMatches, chunkMatches, belowFloor } = retrieved;
     const { hits, reranked, dropped: rerankDropped } = await applyRerank(searchQuery, retrieved.hits);
     res.json({
@@ -1336,13 +1368,13 @@ app.get("/api/questions", async (req, res) => {
 // /api/chat stays as is (and so does its eval); this is the path for
 // archive-level questions it cannot answer (counting, "written by women",
 // "most-cited Bible passage with X").
-let agent = null;
-async function hybridSearch(query) {
+const agents = { public: null, all: null };
+const hybridSearchIn = (S) => async (query) => {
   const queryVec = await embedQuery(query);
-  const retrieved = retrieve(queryVec, query);
+  const retrieved = retrieve(S, queryVec, query);
   const { hits } = await applyRerank(query, retrieved.hits);
   return { hits, retrieved };
-}
+};
 
 app.post("/api/agent", async (req, res) => {
   try {
@@ -1350,10 +1382,11 @@ app.post("/api/agent", async (req, res) => {
     if (!message || typeof message !== "string") {
       return res.status(400).json({ error: "Missing 'message' string in request body." });
     }
+    const agent = agentOf(req);
     if (!agent) return res.status(503).json({ error: "Agent not initialised." });
     const history = sanitizeHistory(rawHistory);
     const started = Date.now();
-    const out = await agent.run(message, history, { editor: Boolean(req.editor) });
+    const out = await agent.run(message, history);
     res.json({
       answer: out.answer,
       agent: {
@@ -1364,10 +1397,11 @@ app.post("/api/agent", async (req, res) => {
         seenCount: out.seenCount,
         usage: out.usage,
         ms: Date.now() - started,
-        jobs: req.editor ? agent.jobs() : [],
+        jobs: req.user ? agent.jobs() : [],
       },
       sources: out.sources,
       lists: out.lists,
+      confirm: out.confirm,
     });
   } catch (err) {
     const cause = err?.cause?.cause?.code || err?.cause?.code || err?.status || err?.message;
@@ -1379,13 +1413,27 @@ app.post("/api/agent", async (req, res) => {
 // The same run as server-sent events: tool steps live, answer token by
 // token, aborted when the client disconnects (server/agentStream.js). The UI
 // sends every question here; /api/agent stays for the eval harness.
-app.post("/api/agent/stream", streamAgent({ getAgent: () => agent, sanitizeHistory }));
+app.post("/api/agent/stream", streamAgent({ getAgent: agentOf, sanitizeHistory }));
 
 // Background classification jobs (classify_letters over a large scope).
-// Archive-wide jobs are started by editors only, so only editors see them:
-// a guest has no use for another person's criterion and progress.
+// Only logged-in visitors can start one (after confirming it), so only they
+// see them: a guest has no use for another person's criterion and progress,
+// and an intern criterion is no guest's business.
 app.get("/api/agent/jobs", (req, res) => {
-  res.json({ jobs: agent && req.editor ? agent.jobs() : [] });
+  res.json({ jobs: agents.all && req.user ? agents.all.jobs() : [] });
+});
+
+// Starts an archive-wide classify_letters run the visitor confirmed with the
+// button under an answer ({id} from the answer's `confirm`). Only for a
+// logged-in visitor; the model can never start one (server/classify.js).
+app.post("/api/classify/start", async (req, res) => {
+  if (!req.user) return res.status(403).json({ error: "Nur für auf der THBW-Seite angemeldete Nutzer.", code: "login_required" });
+  const id = typeof req.body?.id === "string" ? req.body.id : "";
+  if (!/^[0-9a-f-]{36}$/.test(id)) return res.status(400).json({ error: "Unbekannte Auswertung.", code: "bad_id" });
+  const out = await agents.all.startClassify(id);
+  if (out.error) return res.status(out.error === "busy" ? 409 : 410).json({ error: out.message, code: out.error });
+  if (out.job) console.log(`classify job started after confirmation: ${out.job.total} letters`);
+  res.json({ job: out.job, message: out.message, jobs: agents.all.jobs() });
 });
 
 // For monitoring: answers only once the indexes are loaded (the server
@@ -1394,10 +1442,11 @@ app.get("/api/agent/jobs", (req, res) => {
 app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
-    agent: Boolean(agent),
+    agent: Boolean(agents.public && agents.all),
     letters: records.length,
-    retrievable: publicIndices.length,
-    subjects: subjectIndex.size,
+    scopes: { public: scopes.public?.indices.length ?? 0, all: scopes.all?.indices.length ?? 0 },
+    guestCheck,
+    subjects: scopes.all?.subjectIndex.size ?? 0,
     chunks: chunks.length,
     rerank: rerankEnabled,
     rerankProvider: reranker.provider,
@@ -1406,17 +1455,18 @@ app.get("/api/health", (req, res) => {
     batchProvider: process.env.LLM_BATCH_PROVIDER || "every provider with a key",
     embedProvider: EMBED_PROVIDER,
     embedModel: EMBED_MODEL,
-    publicOnly: PUBLIC_ONLY,
     data: {
       release: DATA_RELEASE,
       builtAt: dataInfo.corpus?.builtAt || null,
-      publicCheck: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
+      check: dataInfo.check ? { ok: dataInfo.check.ok, checkedAt: dataInfo.check.checkedAt } : null,
     },
     classifyPublicMax: Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "off",
-    editorMode: editorAuth.stats(),
+    login: loginCheck.stats(),
     agentLog: AGENT_LOG,
     limits: guard.stats(),
     version: APP_VERSION,
+    node: process.version,
+    memoryMB: Math.round(process.memoryUsage().rss / 1e6),
     uptimeS: Math.round(process.uptime()),
   });
 });
@@ -1434,47 +1484,54 @@ const APP_VERSION = process.env.APP_VERSION || JSON.parse(readFileSync(path.join
 await loadDataInfo();
 await loadIndex();
 await loadChunkIndex();
+await checkGuestScope();
 await probeRerank();
-agent = await createAgent({
-  records,
-  publicIndices,
-  dataDir: DATA_DIR,
-  hybridSearch,
-  embed: embedQuery,
-  client: deepseek,
-  model: CHAT_MODEL,
-  extra: llm.extra,
-  extractCitedIds,
-  normalize,
-  log: logAgentRun,
-});
-console.log(`Agent tools ready: ${Object.keys(agent.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
-console.log(`Data: ${DATA_DIR}${PUBLIC_ONLY ? " (public-only build, checked at startup)" : ""}.`);
+for (const name of ["public", "all"]) {
+  const S = scopes[name];
+  agents[name] = await createAgent({
+    scope: name,
+    records: S.recs,
+    indices: S.indices,
+    mask: name === "public" ? guestView.mask : (t) => t,
+    dataDir: DATA_DIR,
+    hybridSearch: hybridSearchIn(S),
+    embed: embedQuery,
+    client: deepseek,
+    model: CHAT_MODEL,
+    extra: llm.extra,
+    extractCitedIds,
+    normalize,
+    log: logAgentRun,
+  });
+}
+console.log(`Agent tools ready: ${Object.keys(agents.all.tools).join(", ")} (max ${process.env.AGENT_MAX_STEPS || 8} steps).`);
+console.log(`Data: ${DATA_DIR} (${dataInfo.corpus?.builtAt ? `built ${dataInfo.corpus.builtAt}` : "no corpus.meta.json"}).`);
 const limits = guard.stats();
+console.log(`Limits: ${limits.questionsAtOnce.max ?? "unlimited"} questions at once, messages up to ${limits.maxMessageChars} chars; no limit per visitor, no cookie.`);
 console.log(
-  `Limits: questions ${limits.rateLimit}, retrieve ${limits.retrieveLimit}, ` +
-    `agent runs ${limits.agentRuns.max ?? "unlimited"} at once, messages up to ${limits.maxMessageChars} chars.`
+  `classify_letters: guests read at most ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? CLASSIFY_PUBLIC_MAX : "(no cap)"} uncached regests per call; ` +
+    `logged-in visitors start archive-wide runs after confirming them (estimate: ${(await agents.all.classifyRate()).lettersPerSecond} letters/s).`
 );
-console.log(`classify_letters: ${Number.isFinite(CLASSIFY_PUBLIC_MAX) ? `at most ${CLASSIFY_PUBLIC_MAX} uncached regests per call, no cap for editors` : "no cap"}.`);
 console.log(
-  editorAuth.enabled
-    ? `Editor mode: THBW login tokens checked against ${process.env.THBW_API_URL} (roles ${editorAuth.stats().roles.join(", ")}).`
-    : "Editor mode: off (THBW_API_URL not set); every visitor is a guest."
+  loginCheck.enabled
+    ? `Login: THBW tokens checked against ${process.env.THBW_API_URL} (roles ${loginCheck.stats().roles.join(", ")}); logged-in visitors search all letters.`
+    : "Login: off (THBW_API_URL not set); every visitor is a guest and searches the offen letters only."
 );
 console.log(`Agent log: ${AGENT_LOG}${AGENT_LOG === "off" ? "" : ` -> ${AGENT_LOG_FILE}`}.`);
-if (PRODUCTION && !PUBLIC_ONLY) console.warn("WARNING: NODE_ENV=production without PUBLIC_ONLY=1: the data dir is not checked for intern letters.");
+if (process.env.PUBLIC_ONLY === "1") console.warn("NOTE: PUBLIC_ONLY=1 is ignored by the server: the data dir is a full build, guests get the checked public scope.");
 // Netways keeps questions and letters in Germany; DeepSeek and Zhipu are
 // for development only (decided 2026-11).
 if (PRODUCTION) {
   const batch = (process.env.LLM_BATCH_PROVIDER || "").toLowerCase();
+  const netways = (name) => name.startsWith("netways");
   const off = [
-    llm.provider !== "netways" && `LLM_PROVIDER=${llm.provider}`,
-    batch !== "netways" && `LLM_BATCH_PROVIDER=${batch || "(unset: every provider with a key)"}`,
+    !netways(llm.provider) && `LLM_PROVIDER=${llm.provider}`,
+    !netways(batch) && `LLM_BATCH_PROVIDER=${batch || "(unset: every provider with a key)"}`,
     EMBED_PROVIDER !== "netways" && `EMBED_PROVIDER=${EMBED_PROVIDER}`,
   ].filter(Boolean);
-  if (off.length) console.warn(`WARNING: production should use Netways for everything; set ${off.join(", ")} to netways.`);
+  if (off.length) console.warn(`WARNING: production should use Netways for everything; set ${off.join(", ")} to a Netways provider.`);
 }
-if (PRODUCTION && !trustProxy()) console.warn("WARNING: TRUST_PROXY is not set; behind the HTTPS proxy the device cookie is sent without the Secure flag.");
-app.listen(PORT, () => {
-  console.log(`ThBw RAG chatbot running at http://localhost:${PORT}`);
+const HOST = process.env.HOST || "127.0.0.1";
+app.listen(PORT, HOST, () => {
+  console.log(`ThBw RAG chatbot running at http://${HOST}:${PORT}`);
 });

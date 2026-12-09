@@ -14,15 +14,21 @@
 //   also answer "nicht_bestimmbar" and must quote the regest for any other
 //   label — no quote, no label. Only editorial regests are read; letters
 //   with a synthesised abstract are reported as not classifiable.
-// - Results are cached per (criterion, labels, model) in data/classify/,
-//   append-only, so a repeated or narrowed question is instant.
-// - Up to SYNC_MAX letters are classified within the call; larger sets run
-//   as a background job in this process (progress via jobs()), and the call
-//   returns the partial aggregate with the coverage stated.
+// - Results are cached per (criterion, labels, model) in
+//   DATA_DIR/classify/<scope>/ (public: guests, offen letters; all: logged-in
+//   visitors, every letter), append-only, so a repeated or narrowed question
+//   is instant. The two scopes never read each other's files: their regest
+//   totals differ (public 18,092, all about 19,600 on the 2026-11 dump).
+// - Up to SYNC_MAX letters are classified within the call. Larger sets run
+//   as a background job in this process (progress via jobs()), and only
+//   after the visitor confirmed it (decided 2026-12-09): the call registers
+//   a pending run with the number of letters and an estimate of the time
+//   from the measured throughput, and start(id) runs it. Guests cannot start
+//   one at all (CLASSIFY_PUBLIC_MAX).
 
 import { readFile, appendFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { PRODUCTION } from "./config.js";
 
@@ -50,6 +56,13 @@ const PARTIAL_MIN = 0.9;
 // ("3013 min" after 11 letters while the agent shared the Netways quota), so
 // none is given before this many letters are done.
 const ESTIMATE_AFTER = 200;
+// Letters per second a background job reads, for the estimate shown before
+// a run is confirmed. A job of at least ESTIMATE_AFTER letters records its
+// own rate per model in classify/throughput.json; until one has, this
+// measured default applies (CLASSIFY_RATE overrides it).
+const DEFAULT_RATE = Number(process.env.CLASSIFY_RATE || 1.1);
+// A confirmation offer stays valid this long.
+const PENDING_TTL_MS = 60 * 60_000;
 // DeepSeek throttles per account by REQUESTS, not tokens: the first ~50 calls
 // answer in ~1.7 s, sustained load queues every call for 30–60 s whatever the
 // concurrency (measured 2026-09-11: 1 req/s with 40 in flight). A request
@@ -66,15 +79,22 @@ const GROUPS_MAX = 60;
 const EXAMPLES_PER_LABEL = 3;
 const NO_LABEL = "nicht_bestimmbar";
 const STOP = new Set("der die das des dem den ein eine einer eines einem einen und oder in im auf zu zur zum von vom mit bei für an am ist sind wird werden ob oder als auch nicht eher mehr bzw zwischen dieser diesem dieses brief absender zeigt zeigen sich eine haltung".split(" "));
+// The confirmation offer a tool result carries for the page (id, letters,
+// minutes). A symbol key: the model never sees the id it could not use anyway.
+export const CONFIRM = Symbol("confirm");
 const normalizeWords = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").split(" ").filter((w) => w.length >= 4 && !STOP.has(w)).map((w) => w.replace(/(en|er|es|em|e|s)$/, ""));
 
-export function createClassifier({ records, publicIndices, dataDir, llms, fieldValues, embed = null }) {
+// records: the scope's records (guests: masked copies); scopeName names the
+// cache dir (public | all). mask: applied to
+// quotes before they leave (guests: references to non-public letters).
+export function createClassifier({ records, scopeName = "public", dataDir, llms, fieldValues, embed = null, mask = (t) => t }) {
   // Cache identity: the set of models that may have labelled a letter.
   const model = llms.map((l) => l.model).sort().join("+");
-  const dir = path.join(dataDir, "classify");
+  const root = path.join(dataDir, "classify");
+  const dir = path.join(root, scopeName);
+  const throughputFile = path.join(root, "throughput.json");
   const jobs = new Map(); // key -> { key, criterion, total, done, started, finished, error }
-  const byId = new Map();
-  for (const i of publicIndices) byId.set(String(records[i].id), i);
+  const pending = new Map(); // id -> a run waiting for the visitor's confirmation
 
   const keyOf = (criterion, labels) =>
     createHash("sha1").update(JSON.stringify({ criterion, labels: labels.map((l) => [l.name, l.description]), model })).digest("hex").slice(0, 16);
@@ -297,6 +317,62 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
     return failures;
   }
 
+  // Measured letters per second of this model (classify/throughput.json).
+  async function rate() {
+    try {
+      const r = JSON.parse(await readFile(throughputFile, "utf8"))[model];
+      if (r?.lettersPerSecond > 0) return { lettersPerSecond: r.lettersPerSecond, measured: r.measuredAt, letters: r.letters };
+    } catch { /* no measurement yet */ }
+    return { lettersPerSecond: DEFAULT_RATE, measured: null };
+  }
+  async function recordRate(job) {
+    const secs = (Date.parse(job.finished) - Date.parse(job.started)) / 1000;
+    if (job.error || job.done < ESTIMATE_AFTER || !(secs > 0)) return;
+    let all = {};
+    try { all = JSON.parse(await readFile(throughputFile, "utf8")); } catch { /* first one */ }
+    all[model] = { lettersPerSecond: Number((job.done / secs).toFixed(2)), letters: job.done, seconds: Math.round(secs), measuredAt: job.finished };
+    await mkdir(root, { recursive: true });
+    await writeFile(throughputFile, JSON.stringify(all, null, 1));
+  }
+  const minutesFor = (n, lettersPerSecond) => Math.max(1, Math.round(n / lettersPerSecond / 60));
+
+  function launch(key, todo, criterion, labels, runCriterion, runLabels) {
+    const job = { key, criterion, total: todo.length, done: 0, started: new Date().toISOString(), finished: null, error: null };
+    jobs.set(key, job);
+    runBatch(key, todo, runCriterion, runLabels, job)
+      .then(() => { job.finished = new Date().toISOString(); })
+      .catch((err) => { job.finished = new Date().toISOString(); job.error = String(err?.message || err); })
+      .then(() => recordRate(job))
+      .catch((err) => console.warn(`classify throughput not recorded: ${err.message}`));
+    return job;
+  }
+
+  // Starts a run the visitor confirmed (classify() returned it as
+  // `bestaetigung`). Refused when the offer expired, the same run is going
+  // already, or another background job holds the provider's budget.
+  async function start(id) {
+    const p = pending.get(id);
+    if (!p || p.expires < Date.now()) {
+      pending.delete(id);
+      return { error: "expired", message: "Dieses Angebot ist abgelaufen. Bitte stellen Sie die Frage erneut." };
+    }
+    const running = [...jobs.values()].find((j) => !j.finished);
+    if (running) {
+      return running.key === p.key
+        ? { job: running }
+        : { error: "busy", message: `Es läuft bereits eine archivweite Auswertung („${running.criterion.slice(0, 80)}“, ${running.done} von ${running.total} Briefen). Bitte warten Sie, bis sie fertig ist.` };
+    }
+    pending.delete(id);
+    const cache = await readCache(p.key);
+    const todo = p.todo.filter((i) => !cache.has(String(records[i].id)));
+    if (!todo.length) return { job: null, message: "Alle Briefe sind bereits ausgewertet. Stellen Sie die Frage erneut." };
+    if (!existsSync(path.join(dir, `${p.key}.meta.json`))) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, `${p.key}.meta.json`), JSON.stringify({ key: p.key, criterion: p.runCriterion, labels: p.runLabels, model, group_by: p.group_by, started: new Date().toISOString() }, null, 1));
+    }
+    return { job: launch(p.key, todo, p.criterion, p.labels, p.runCriterion, p.runLabels) };
+  }
+
   function aggregate(cache, indices, labels, groupBy, minLetters, toNew = (x) => x, sortBy = "count") {
     const labelNames = [...labels.map((l) => l.name), NO_LABEL];
     const totals = Object.fromEntries(labelNames.map((n) => [n, 0]));
@@ -320,7 +396,7 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
         if (proven) {
           entry.bestimmbar++;
           const ex = (entry.beispiele[c.label] ||= []);
-          if (ex.length < EXAMPLES_PER_LABEL) ex.push({ id: String(r.id), datum: r.dateDisplay || r.dateIso, zitat: c.zitat });
+          if (ex.length < EXAMPLES_PER_LABEL) ex.push({ id: String(r.id), datum: r.dateDisplay || r.dateIso, zitat: mask(c.zitat) });
         }
       }
     }
@@ -339,7 +415,10 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
     return { classified, totals, unproven, gruppen_gesamt: rows.length, gruppen: rows.slice(0, GROUPS_MAX) };
   }
 
-  async function classify({ criterion, labels, indices, group_by = "sender", min_letters = 5, sort_by = "count", wait = true, maxNew = CLASSIFY_PUBLIC_MAX }) {
+  // maxNew: how many uncached regests this call may read (guests:
+  // CLASSIFY_PUBLIC_MAX). confirm: a logged-in visitor; a set larger than
+  // SYNC_MAX is not started but offered for confirmation (start()).
+  async function classify({ criterion, labels, indices, group_by = "sender", min_letters = 5, sort_by = "count", wait = true, maxNew = CLASSIFY_PUBLIC_MAX, confirm = false }) {
     if (!criterion || typeof criterion !== "string") return { error: "criterion fehlt" };
     if (!Array.isArray(labels) || labels.length < 2 || labels.length > 5 || !labels.every((l) => l && typeof l.name === "string" && typeof l.description === "string")) {
       return { error: "labels: 2–5 Einträge mit name und description nötig" };
@@ -365,7 +444,39 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
     let job = jobs.get(key);
     let status = "fertig";
     let partial = false;
-    if (todo.length > maxNew && !(job && !job.finished)) {
+    let offer = null;
+    // A logged-in visitor's archive-wide run: never started by the model.
+    // The cache answers what it can (a cache over PARTIAL_MIN of the scope
+    // as a partial result); the rest is offered with its size and time.
+    const busyWith = [...jobs.values()].find((j) => !j.finished && j.key !== key);
+    if (confirm && todo.length > SYNC_MAX && !(job && !job.finished) && !busyWith) {
+      const { lettersPerSecond } = await rate();
+      const id = randomUUID();
+      for (const [k, v] of pending) if (v.expires < Date.now()) pending.delete(k);
+      pending.set(id, { key, todo, criterion, labels, runCriterion, runLabels, group_by, expires: Date.now() + PENDING_TTL_MS });
+      offer = { id, key, briefe: todo.length, minuten: minutesFor(todo.length, lettersPerSecond), kriterium: criterion, ergaenzung: todo.length < scope.length };
+      const cached = scope.length - todo.length;
+      if (!scope.length || cached / scope.length < PARTIAL_MIN) {
+        return {
+          status: "bestaetigung_noetig",
+          kriterium: criterion,
+          briefe_im_umfang: indices.length,
+          regesten_im_umfang: scope.length,
+          klassifiziert: cached,
+          neu_zu_lesen: todo.length,
+          geschaetzte_dauer_min: offer.minuten,
+          gruppen_gesamt: 0,
+          hinweis:
+            `Nicht gestartet: Diese Auswertung müsste ${todo.length} Regesten neu lesen, das dauert etwa ${offer.minuten} Minuten. ` +
+            `Sie startet erst, wenn der Nutzer unter deiner Antwort auf „Auswertung starten“ klickt. Sage das in zwei Sätzen mit diesen beiden Zahlen ` +
+            `und dass das Ergebnis danach auf dieselbe Frage hin sofort kommt. Rufe classify_letters für diese Frage nicht noch einmal auf und nenne keine Werkzeugnamen.`,
+          [CONFIRM]: offer,
+        };
+      }
+      partial = true;
+    }
+    if (confirm && todo.length > SYNC_MAX && busyWith && (scope.length - todo.length) / (scope.length || 1) >= PARTIAL_MIN) partial = true;
+    if (todo.length > maxNew && !partial && !(job && !job.finished)) {
       const cached = scope.length - todo.length;
       if (!scope.length || cached / scope.length < PARTIAL_MIN) {
         return {
@@ -401,11 +512,7 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
         const failures = await runBatch(key, todo, runCriterion, runLabels, null);
         if (failures) status = `fertig (${failures} Briefe wegen API-Fehlern nicht klassifiziert)`;
       } else {
-        job = { key, criterion, total: todo.length, done: 0, started: new Date().toISOString(), finished: null, error: null };
-        jobs.set(key, job);
-        runBatch(key, todo, runCriterion, runLabels, job)
-          .then(() => { job.finished = new Date().toISOString(); })
-          .catch((err) => { job.finished = new Date().toISOString(); job.error = String(err?.message || err); });
+        job = launch(key, todo, criterion, labels, runCriterion, runLabels);
       }
       if (!existsSync(path.join(dir, `${key}.meta.json`))) {
         await mkdir(dir, { recursive: true });
@@ -420,7 +527,7 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
     const sortKey = sort_by && sort_by !== "count" ? sort_by.trim().replace(/\s+/g, "_").toLowerCase() : "count";
     const agg = aggregate(fresh, scope, labels, group_by, min_letters, toNew, sortKey);
     const remaining = scope.length - agg.classified;
-    const rate = job && job.done ? job.done / ((Date.now() - Date.parse(job.started)) / 1000) : 0;
+    const jobRate = job && job.done ? job.done / ((Date.now() - Date.parse(job.started)) / 1000) : 0;
     return {
       status,
       kriterium: criterion,
@@ -431,7 +538,9 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
       klassifiziert: agg.classified,
       ausstehend: remaining,
       ...(status === "laeuft"
-        ? { hinweis: `Hintergrundauftrag läuft (${job.done}/${job.total}${rate && job.done >= ESTIMATE_AFTER ? `, ~${Math.max(1, Math.round(remaining / rate / 60))} min`: ""}). Die Zahlen unten sind ein ZWISCHENSTAND über ${agg.classified} Briefe — das in der Antwort sagen; dieselbe Frage später erneut stellen liefert das vollständige Ergebnis. classify_letters in dieser Antwort nicht noch einmal aufrufen (das liefert nichts Neues), sondern jetzt antworten.` }
+        ? { hinweis: `Hintergrundauftrag läuft (${job.done}/${job.total}${jobRate && job.done >= ESTIMATE_AFTER ? `, ~${Math.max(1, Math.round(remaining / jobRate / 60))} min`: ""}). Die Zahlen unten sind ein ZWISCHENSTAND über ${agg.classified} Briefe — das in der Antwort sagen; dieselbe Frage später erneut stellen liefert das vollständige Ergebnis. classify_letters in dieser Antwort nicht noch einmal aufrufen (das liefert nichts Neues), sondern jetzt antworten.` }
+        : status === "teilweise" && offer
+          ? { hinweis: `Ergebnis aus dem Cache über ${agg.classified} von ${scope.length} Briefen mit Regest; ${remaining} Regesten (neu, geändert oder interne Briefe) sind noch nicht ausgewertet. In der Antwort sagen, dass die Zahlen ${agg.classified} Briefe umfassen, und in einem Satz, dass der Nutzer die fehlenden ${remaining} Regesten unter der Antwort mit „Auswertung starten“ ergänzen lassen kann (etwa ${offer.minuten} Minuten). Labels beruhen ausschließlich auf dem Regest-Wortlaut. classify_letters für diese Frage nicht noch einmal aufrufen.` }
         : status === "teilweise"
           ? { hinweis: `Ergebnis aus dem Cache über ${agg.classified} von ${scope.length} Briefen mit Regest; ${remaining} neuere oder geänderte Regesten sind in der öffentlichen Version noch nicht ausgewertet. In der Antwort sagen, dass die Zahlen ${agg.classified} Briefe umfassen. Labels beruhen ausschließlich auf dem Regest-Wortlaut.` }
           : { hinweis: "Labels beruhen ausschließlich auf dem Regest-Wortlaut; jedes Label ist mit einem Zitat belegt. Anteile beziehen sich auf die bestimmbaren Briefe der Gruppe." }),
@@ -442,10 +551,11 @@ export function createClassifier({ records, publicIndices, dataDir, llms, fieldV
       sortiert_nach: sortKey === "count" ? "Zahl bestimmbarer Briefe" : `Anteil ${sortKey} (dann Zahl bestimmbarer Briefe)`,
       gruppen_gesamt: agg.gruppen_gesamt,
       gruppen: agg.gruppen,
+      ...(offer ? { [CONFIRM]: offer } : {}),
     };
   }
 
   const list = () => [...jobs.values()].map((j) => ({ ...j, rate: j.done && !j.finished ? Number((j.done / ((Date.now() - Date.parse(j.started)) / 1000)).toFixed(1)) : undefined }));
 
-  return { classify, jobs: list, SYNC_MAX, maxNew: CLASSIFY_PUBLIC_MAX };
+  return { classify, start, jobs: list, rate, SYNC_MAX, maxNew: CLASSIFY_PUBLIC_MAX, scope: scopeName };
 }

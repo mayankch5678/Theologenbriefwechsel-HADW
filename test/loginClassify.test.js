@@ -1,6 +1,7 @@
-// node --test test/editorClassify.test.js — a logged-in editor may start a
-// classify_letters run that a guest may not (CLASSIFY_PUBLIC_MAX), driven
-// through agent.run with a scripted chat model and a local fake batch model.
+// node --test test/loginClassify.test.js — the agent of logged-in visitors
+// may run a classify_letters criterion that the guests' agent may not
+// (CLASSIFY_PUBLIC_MAX), and their caches stay apart; driven through
+// agent.run with a scripted chat model and a local fake batch model.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -70,10 +71,13 @@ function chatClient() {
 }
 
 let dataDir;
-let agent;
+let guest;
+let user;
+const make = (scope, dir) => createAgent({ scope, records, indices: records.map((_, i) => i), dataDir: dir, hybridSearch: async () => ({ hits: [], retrieved: {} }), client: chatClient(), model: "stub", extractCitedIds: () => [], normalize });
 before(async () => {
-  dataDir = await mkdtemp(path.join(tmpdir(), "editor-classify-"));
-  agent = await createAgent({ records, publicIndices: records.map((_, i) => i), dataDir, hybridSearch: async () => ({ hits: [], retrieved: {} }), client: chatClient(), model: "stub", extractCitedIds: () => [], normalize });
+  dataDir = await mkdtemp(path.join(tmpdir(), "login-classify-"));
+  guest = await make("public", dataDir);
+  user = await make("all", dataDir);
 });
 after(async () => {
   batch.close();
@@ -83,22 +87,24 @@ after(async () => {
 const classifyResult = (out) => out.trace.find((t) => t.tool === "classify_letters").summary;
 
 test("a guest cannot start a run over more uncached regests than the cap", async () => {
-  const out = await agent.run("Wer äußert sich zur Sache?");
+  const out = await guest.run("Wer äußert sich zur Sache?");
   assert.match(classifyResult(out), /^nicht_verfuegbar/);
   assert.equal(sent, 0);
 });
 
-test("an editor can, and the run fills the cache a guest then reads", async () => {
-  const out = await agent.run("Wer äußert sich zur Sache?", [], { editor: true });
+test("a logged-in visitor can (a small set runs at once); the caches of the two scopes stay apart", async () => {
+  const out = await user.run("Wer äußert sich zur Sache?");
   assert.match(classifyResult(out), /^fertig: 20\/20 klassifiziert/);
   assert.equal(sent, 20);
-  const again = await agent.run("Wer äußert sich zur Sache?");
+  const again = await user.run("Wer äußert sich zur Sache?");
   assert.match(classifyResult(again), /^fertig: 20\/20 klassifiziert/);
   assert.equal(sent, 20); // from the cache, no further model call
+  // the guests' agent does not read the logged-in cache
+  assert.match(classifyResult(await guest.run("Wer äußert sich zur Sache?")), /^nicht_verfuegbar/);
+  assert.equal(sent, 20);
 });
 
-test("only the server's flag counts: a truthy non-boolean is not editor mode", async () => {
-  const fresh = await createAgent({ records, publicIndices: records.map((_, i) => i), dataDir: await mkdtemp(path.join(tmpdir(), "editor-classify-")), hybridSearch: async () => ({ hits: [], retrieved: {} }), client: chatClient(), model: "stub", extractCitedIds: () => [], normalize });
-  const out = await fresh.run("Wer äußert sich zur Sache?", [], { editor: "true" });
+test("nothing in the call can make the guests' agent a logged-in one", async () => {
+  const out = await guest.run("Wer äußert sich zur Sache?", [], { editor: true, loggedIn: true });
   assert.match(classifyResult(out), /^nicht_verfuegbar/);
 });

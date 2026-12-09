@@ -43,7 +43,7 @@ function stubLlm() {
 async function setup() {
   const dataDir = await mkdtemp(path.join(tmpdir(), "classify-cap-"));
   const llm = stubLlm();
-  const classifier = createClassifier({ records, publicIndices, dataDir, llms: [llm], fieldValues: (r) => r.senders });
+  const classifier = createClassifier({ records, dataDir, llms: [llm], fieldValues: (r) => r.senders });
   return { dataDir, llm, classifier };
 }
 
@@ -94,5 +94,60 @@ test("a reworded criterion reuses the cache instead of counting as new", async (
   assert.equal(out.status, "fertig");
   assert.equal(out.klassifiziert, 40);
   assert.equal(llm.sent, before);
+  await rm(dataDir, { recursive: true });
+});
+
+test("a logged-in visitor's archive-wide run is offered, never started by the call, and starts on confirmation", async () => {
+  const { dataDir, llm, classifier } = await setup();
+  const { CONFIRM } = await import("../server/classify.js");
+  // SYNC_MAX is 300 by default; a set of 40 runs at once, so lower it through a scope larger than SYNC_MAX
+  const many = Array.from({ length: classifier.SYNC_MAX + 20 }, (_, i) => ({ id: String(50000 + i), long: `Brief ${i}`, senders: ["A"], regest: `Regest ${i}: äußert sich.`, regestSynthetic: false, sichtbar: i % 2 ? "intern" : "offen" }));
+  const big = createClassifier({ records: many, scopeName: "all", dataDir, llms: [llm], fieldValues: (r) => r.senders });
+  const idx = many.map((_, i) => i);
+  const out = await big.classify({ criterion, labels, indices: idx, maxNew: Infinity, confirm: true });
+  assert.equal(out.status, "bestaetigung_noetig");
+  assert.equal(out.neu_zu_lesen, many.length);
+  assert.ok(out.geschaetzte_dauer_min >= 1);
+  const offer = out[CONFIRM];
+  assert.equal(offer.briefe, many.length);
+  assert.equal(JSON.stringify(out).includes(offer.id), false); // the model never sees the id
+  assert.equal(llm.sent, 0);
+  assert.deepEqual(big.jobs(), []);
+  // an unknown id starts nothing
+  assert.equal((await big.start("00000000-0000-0000-0000-000000000000")).error, "expired");
+  // the confirmation starts it; a second click joins the running job
+  const started = await big.start(offer.id);
+  assert.equal(started.job.total, many.length);
+  while (big.jobs().some((j) => !j.finished)) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(llm.sent, many.length);
+  // the cached criterion now answers at once, without an offer
+  const again = await big.classify({ criterion, labels, indices: idx, maxNew: Infinity, confirm: true, min_letters: 1 });
+  assert.equal(again.status, "fertig");
+  assert.equal(again.klassifiziert, many.length);
+  assert.equal(again[CONFIRM], undefined);
+  // the guests' cache dir is untouched: scopes never share files
+  const guest = createClassifier({ records: many, scopeName: "public", dataDir, llms: [llm], fieldValues: (r) => r.senders });
+  const g = await guest.classify({ criterion, labels, indices: idx.filter((i) => many[i].sichtbar === "offen"), maxNew: 10 });
+  assert.equal(g.status, "nicht_verfuegbar");
+  await rm(dataDir, { recursive: true });
+});
+
+test("a cache covering most of the scope answers as partial and offers the rest", async () => {
+  const { dataDir, llm, classifier } = await setup();
+  const { CONFIRM } = await import("../server/classify.js");
+  const many = Array.from({ length: 4000 }, (_, i) => ({ id: String(60000 + i), long: `Brief ${i}`, senders: ["A"], regest: `Regest ${i}`, regestSynthetic: false, sichtbar: "offen" }));
+  const c = createClassifier({ records: many, scopeName: "all", dataDir, llms: [llm], fieldValues: (r) => r.senders });
+  const idx = many.map((_, i) => i);
+  // fill 3,600 of 4,000 (90 %) offline
+  await c.classify({ criterion, labels, indices: idx.slice(0, 3600), maxNew: Infinity, wait: true });
+  while (c.jobs().some((j) => !j.finished)) await new Promise((r) => setTimeout(r, 20));
+  const sent = llm.sent;
+  const out = await c.classify({ criterion, labels, indices: idx, maxNew: Infinity, confirm: true, min_letters: 1 });
+  assert.equal(out.status, "teilweise");
+  assert.equal(out.klassifiziert, 3600);
+  assert.equal(out[CONFIRM].briefe, 400);
+  assert.equal(out[CONFIRM].ergaenzung, true);
+  assert.match(out.hinweis, /Auswertung starten/);
+  assert.equal(llm.sent, sent);
   await rm(dataDir, { recursive: true });
 });

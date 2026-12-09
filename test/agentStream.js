@@ -50,7 +50,7 @@ function fakeClient(script) {
 async function agentWith(script) {
   const dataDir = await mkdtemp(path.join(tmpdir(), "fake-agent-"));
   const client = fakeClient(script);
-  const agent = await createAgent({ records, publicIndices: [0], dataDir, hybridSearch: async () => ({ hits: [], retrieved: {} }), client, model: "fake", extractCitedIds, normalize });
+  const agent = await createAgent({ records, indices: [0], dataDir, hybridSearch: async () => ({ hits: [], retrieved: {} }), client, model: "fake", extractCitedIds, normalize });
   return { agent, client };
 }
 const read = { index: 0, id: "c1", type: "function", function: { name: "read_letter", arguments: '{"id":"18494"}' } };
@@ -121,7 +121,7 @@ const long = "Erster Abschnitt der Antwort. ".repeat(10); // > 200 chars
   // 7. abort while a tool is running: the loop returns at once
   const dataDir = await mkdtemp(path.join(tmpdir(), "fake-agent-"));
   const client = fakeClient([[{ index: 0, id: "c1", type: "function", function: { name: "search_letters", arguments: '{"query":"x"}' } }], ["never"]]);
-  const agent = await createAgent({ records, publicIndices: [0], dataDir, hybridSearch: () => new Promise((r) => setTimeout(() => r({ hits: [], retrieved: {} }), 3000)), client, model: "fake", extractCitedIds, normalize });
+  const agent = await createAgent({ records, indices: [0], dataDir, hybridSearch: () => new Promise((r) => setTimeout(() => r({ hits: [], retrieved: {} }), 3000)), client, model: "fake", extractCitedIds, normalize });
   const ac = new AbortController();
   const t0 = Date.now();
   const p = agent.run("Frage", [], { signal: ac.signal, onEvent: (e) => { if (e.type === "step" && e.phase === "start") setTimeout(() => ac.abort(), 50); } });
