@@ -312,8 +312,9 @@
   .cc-id { font-weight: 600; color: var(--accent); font-size: 0.9rem; }
   .cc-id-wrap { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
   /* an intern letter (only in answers to logged-in visitors) */
-  .tag-intern { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.02em; color: var(--warn); background: var(--warn-soft); border-radius: 4px; padding: 1px 5px; }
+  .tag-intern { font-size: 0.7rem; font-weight: 600; color: var(--ink-2); background: var(--line-soft); border-radius: 4px; padding: 1px 5px; }
   .seen li .tag-intern { margin-right: 4px; }
+  .fl-who .tag-intern { margin-right: 6px; }
   .cc-top svg.i { width: 14px; height: 14px; color: var(--muted); }
   .cc-who { font-size: 0.86rem; line-height: 1.35; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
   .cc-meta { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -348,14 +349,15 @@
   .seen li a { text-decoration: none; font-weight: 600; margin-right: 4px; }
 
   /* archive-wide classify run offered for confirmation (logged-in visitors) */
-  .confirm-run { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 11px 12px 11px 14px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; }
+  .confirm-run { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 11px 12px 11px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
   .confirm-run .cr-text { flex: 1 1 260px; min-width: 0; font-size: 0.88rem; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
   .confirm-run .cr-text b { color: var(--ink); font-weight: 600; }
   .confirm-run .cr-note { display: block; margin-top: 2px; font-size: 0.8rem; color: var(--muted); }
-  .confirm-run .cr-btn { flex: none; border: 0; border-radius: 999px; padding: 7px 14px; background: var(--accent); color: var(--accent-ink); font-size: 0.85rem; font-weight: 600; }
+  .confirm-run .cr-btn { flex: none; min-width: 11.5em; height: 34px; border: 0; border-radius: 8px; padding: 0 14px; background: var(--accent); color: var(--accent-ink); font-size: 0.85rem; font-weight: 600; }
   .confirm-run .cr-btn:disabled { background: var(--line); color: var(--muted); cursor: default; }
-  .confirm-run.done { border-left-color: var(--ok); }
-  .confirm-run.failed { border-left-color: var(--warn); }
+  .confirm-run .cr-status { flex: none; min-width: 11.5em; height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--ok); font-size: 0.85rem; font-weight: 600; }
+  .confirm-run .cr-status svg.i { width: 16px; height: 16px; }
+  .confirm-run.failed .cr-note { color: var(--warn); }
 
   /* answer footer: copy, retry, status */
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 0 -8px; min-height: 30px; }
@@ -469,9 +471,8 @@
     .featured { grid-template-columns: 1fr; }
     .fl-rows li { grid-template-columns: auto minmax(0, 1fr); }
     .fl-main { grid-column: 1 / -1; }
-    /* the drawer carries the full "Angemeldet als …" line; the bar keeps the title readable */
-    .mode-pill { width: 28px; height: 28px; padding: 0; justify-content: center; }
-    .mode-pill .mode-label { display: none; }
+    /* the short footer and the drawer say "alle Briefe"; the bar keeps the title readable */
+    .mode-pill { display: none; }
     .empty { padding-top: 3vh; }
     .empty h2 { font-size: 1.3rem; }
     .q .bubble { max-width: 90%; }
@@ -950,7 +951,10 @@ function buildLists(turn) {
         link.target = '_blank';
         link.rel = 'noopener';
         const main = el('span', 'fl-main');
-        main.appendChild(el('span', 'fl-who', `${x.from || '?'} → ${x.to || '?'}`));
+        const whoEl = el('span', 'fl-who');
+        if (x.intern) whoEl.appendChild(internTag());
+        whoEl.appendChild(document.createTextNode(`${x.from || '?'} → ${x.to || '?'}`));
+        main.appendChild(whoEl);
         // Where the term was found, shown only where it is not the regest (the
         // usual case, stated in the note above): "nur Schlagwort „Gicht“".
         if (x.src && x.src !== 'Regest') main.appendChild(el('span', 'fl-src', l.kind === 'filter' ? `nur ${x.src}` : x.src));
@@ -973,7 +977,10 @@ function buildConfirm(turn, offer) {
   const text = el('div', 'cr-text');
   const btn = el('button', 'cr-btn');
   btn.type = 'button';
-  const crit = offer.criterion.length > 90 ? offer.criterion.slice(0, 89) + ' …' : offer.criterion;
+  const status = el('span', 'cr-status');
+  status.innerHTML = `${icon('check')}<span>Gestartet</span>`;
+  const crit = offer.criterion.length > 140 ? offer.criterion.slice(0, 140).replace(/\s+\S*$/, '') + ' …' : offer.criterion;
+  box.title = offer.criterion;
   const show = () => {
     text.replaceChildren();
     box.classList.toggle('done', offer.state === 'started');
@@ -981,13 +988,13 @@ function buildConfirm(turn, offer) {
     const head = el('b', null, offer.completes
       ? `Fehlende ${nf.format(offer.letters)} Regesten auswerten`
       : `Archivweite Auswertung: ${nf.format(offer.letters)} Regesten lesen`);
-    text.append(head, document.createTextNode(` · etwa ${offer.minutes === 1 ? 'eine Minute' : `${nf.format(offer.minutes)} Minuten`}`));
-    const note = el('span', 'cr-note',
-      offer.state === 'started' ? 'Gestartet. Der Fortschritt steht über dem Eingabefeld; stellen Sie die Frage danach erneut.'
-        : offer.state === 'failed' ? offer.message
-          : `Kriterium: „${crit}“. Läuft im Hintergrund weiter, auch wenn Sie die Seite schließen.`);
-    text.appendChild(note);
+    text.append(head, document.createTextNode(`, etwa ${offer.minutes === 1 ? 'eine Minute' : `${nf.format(offer.minutes)} Minuten`}`));
+    const after = offer.state === 'started' ? 'Läuft; der Fortschritt steht über dem Eingabefeld. Danach die Frage erneut stellen.'
+      : offer.state === 'failed' ? offer.message
+        : 'Läuft im Hintergrund weiter, auch wenn Sie die Seite schließen.';
+    text.appendChild(el('span', 'cr-note', `Kriterium: „${crit}“${/[?!.…]$/.test(crit) ? '' : '.'} ${after}`));
     btn.hidden = offer.state === 'started';
+    status.hidden = offer.state !== 'started';
     btn.textContent = offer.state === 'failed' ? 'Erneut versuchen' : 'Auswertung starten';
   };
   btn.addEventListener('click', async () => {
@@ -1014,7 +1021,7 @@ function buildConfirm(turn, offer) {
     }
   });
   show();
-  box.append(text, btn);
+  box.append(text, btn, status);
   return box;
 }
 
@@ -1133,7 +1140,7 @@ function showConversation(c, { scroll = 'last' } = {}) {
 function renderEmpty() {
   const box = el('div', 'empty');
   box.appendChild(el('h2', null, 'Recherche im Briefarchiv'));
-  box.appendChild(el('p', 'lead', 'Fragen Sie nach Briefen, Personen, Orten und Themen der Theologenbriefwechsel im Südwesten des Reichs (1550–1620). Der Assistent durchsucht, filtert und zählt das öffentliche Archiv und belegt jede Aussage mit Brief-Nummern.'));
+  box.appendChild(el('p', 'lead', `Fragen Sie nach Briefen, Personen, Orten und Themen der Theologenbriefwechsel im Südwesten des Reichs (1550–1620). Der Assistent durchsucht, filtert und zählt ${session.user ? 'alle Briefe des Archivs, auch die internen,' : 'das öffentliche Archiv'} und belegt jede Aussage mit Brief-Nummern.`));
   const kinds = ['Einzelner Brief', 'Briefwechsel', 'Zählung über das Archiv', 'Lektüre aller Regesten'];
   if (examples.featured.length) {
     const grid = el('div', 'featured');
@@ -1513,7 +1520,7 @@ function finalTurn(e, ms) {
       note: l.note ? String(l.note) : '',
       total: Number(l.total) || l.letters.length,
       truncated: Boolean(l.truncated),
-      letters: l.letters.map((x) => ({ id: String(x.id), date: x.date || '', from: x.from || '', to: x.to || '', ...(x.src ? { src: String(x.src) } : {}) })),
+      letters: l.letters.map((x) => ({ id: String(x.id), date: x.date || '', from: x.from || '', to: x.to || '', ...(x.src ? { src: String(x.src) } : {}), ...(x.intern ? { intern: true } : {}) })),
       related: (Array.isArray(l.related) ? l.related : []).filter((r) => r && r.variant).map((r) => ({ subject: r.subject ? String(r.subject) : '', variant: String(r.variant), letters: Number(r.letters) || 0 })),
     })),
   };
@@ -1581,6 +1588,7 @@ const FOOT_GUEST = 'aus Regesten und Metadaten des öffentlichen Archivs';
 const FOOT_USER = 'aus Regesten und Metadaten aller Briefe, auch der internen';
 function renderFoot() {
   $('foot').querySelector('.foot-long').textContent = `Antworten erzeugt ein Sprachmodell${provider ? ` (${provider})` : ''} ${session.user ? FOOT_USER : FOOT_GUEST}; sie können Fehler enthalten. Jede Brief-Nummer führt zum Originaleintrag.`;
+  $('foot').querySelector('.foot-short').textContent = session.user ? 'Alle Briefe, auch interne · KI-Antwort, kann Fehler enthalten' : 'KI-Antwort, kann Fehler enthalten · Brief-Nummern führen zum Original';
 }
 function renderSession() {
   const box = $('session');
@@ -1591,13 +1599,14 @@ function renderSession() {
     pill.title = `Angemeldet als ${session.user.name} auf der THBW-Seite: Antworten berücksichtigen alle Briefe, auch die internen. Archivweite Auswertungen starten nach Ihrer Bestätigung.`;
     box.appendChild(el('span', 'who', `Angemeldet als ${session.user.name} · alle Briefe, auch interne`));
   } else if (session.login) {
-    const a = el('a', null, 'Auf der THBW-Seite angemeldet? Dann auch interne Briefe');
+    const a = el('a', null, 'Auf der THBW-Seite anmelden, um auch interne Briefe zu durchsuchen');
     a.href = LOGIN_URL;
     a.target = window.top === window ? '_self' : '_top';
     box.appendChild(a);
   }
   box.hidden = !box.childNodes.length;
   renderFoot();
+  if (!conv || !conv.turns.length) { thread.replaceChildren(); renderEmpty(); }
 }
 async function checkSession() {
   if (!thbwToken() && session.user) {
