@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Rebuilds the public data set after a MongoDB update and switches the service
-# to it. The mongorestore itself happens before, separately.
+# Rebuilds the data set after a MongoDB update and switches the service to it.
+# The data set holds every letter, offen and intern: logged-in visitors search
+# all of them, guests the offen ones (server/scope.js). The mongorestore
+# itself happens before, separately; the build only reads MongoDB.
 #
 #   scripts/refresh-data.sh                    build, check, test, switch, restart
 #   scripts/refresh-data.sh --no-activate      build, check and test only
@@ -8,27 +10,30 @@
 #                                              (rollback, or one built elsewhere)
 #
 # Layout under DATA_ROOT (the server runs with DATA_DIR=$DATA_ROOT/current):
-#   releases/<UTC timestamp>/   one complete public-only data dir per refresh
+#   releases/<UTC timestamp>/   one complete data dir per refresh
 #   current -> releases/...     relative symlink, replaced atomically
 #
-# Steps of a build: 1 corpus from MongoDB (PUBLIC_ONLY=1) · 2 letter vectors
-# and 3 passage vectors, reusing every unchanged one from REUSE_FROM · 4 carry
-# over classify caches, regest findings, place names · 5 top-ups for what is
-# new (Netways batch calls) · 6 check against MongoDB that nothing of a
-# non-public letter is in the release · 7 fresh gold sets and the retrieval
-# eval on a test server (hard assertions must pass) · 8 switch `current`,
-# restart, wait for /api/health to report the release, roll back if it does
-# not come up, prune old releases.
+# Steps of a build: 1 corpus from MongoDB, all letters · 2 letter vectors and
+# 3 passage vectors, reusing every unchanged one from REUSE_FROM · 4 carry
+# over classify caches (per scope), regest findings, place names · 5 top-ups
+# for what is new (Netways batch calls) · 6 check against MongoDB: every
+# letter's visibility matches, and the guest scope holds no intern letter
+# and no reference to one · 7 fresh gold sets and the retrieval eval on a
+# test server (hard assertions must pass) · 8 switch `current`, restart,
+# wait for /api/health to report the release, roll back if it does not come
+# up, prune old releases.
 #
 # Environment (the node steps also read keys from .env):
 #   DATA_ROOT      required
 #   MONGO_URI      MongoDB with the restored `letters` database (default local)
 #   REUSE_FROM     data dir to reuse vectors and caches from (default
 #                  $DATA_ROOT/current; on the first run e.g. the dev data/ dir)
-#   RESTART_CMD    restarts the server, e.g. "docker compose restart app"; unset:
+#   RESTART_CMD    restarts the server, e.g. "npx pm2 restart thbw-chat"; unset:
 #                  the script stops after switching and asks for the restart
 #   HEALTH_URL     default http://127.0.0.1:5055/api/health
-#   TOP_UP=0       skip step 5
+#   TOP_UP=0       skip step 5 (it reads every new regest once per cached
+#                  criterion and scope; the first full build after the
+#                  public-only one reads the ~1,500 intern regests per criterion)
 #   KEEP_RELEASES  releases kept besides the active one (default 3)
 #   SMOKE_PORT     port of the step-7 test server (default 5099)
 # Builds use Netways unless EMBED_PROVIDER / LLM_BATCH_PROVIDER say otherwise.
@@ -42,7 +47,7 @@ KEEP_RELEASES=${KEEP_RELEASES:-3}
 SMOKE_PORT=${SMOKE_PORT:-5099}
 export EMBED_PROVIDER=${EMBED_PROVIDER:-netways}
 export LLM_BATCH_PROVIDER=${LLM_BATCH_PROVIDER:-netways}
-export PUBLIC_ONLY=1
+unset PUBLIC_ONLY
 
 step() { printf '\n== %s\n' "$*"; }
 # GET a URL and print the body (node instead of curl: the slim image has no curl).
@@ -68,7 +73,7 @@ wait_healthy() { # $1 = expected release
 
 restart_and_verify() { # $1 = new release, $2 = previous release (may be empty)
   if [ -z "${RESTART_CMD:-}" ]; then
-    echo "RESTART_CMD is not set: restart the server now to load release $1 (e.g. docker compose restart app)."
+    echo "RESTART_CMD is not set: restart the server now to load release $1 (e.g. npx pm2 restart thbw-chat)."
     return 0
   fi
   step "restart: $RESTART_CMD"
@@ -114,7 +119,7 @@ NEW="$DATA_ROOT/releases/$ts"
 mkdir -p "$NEW"
 trap 'echo "refresh failed; the incomplete release is $NEW (current is unchanged)" >&2' ERR
 
-step "1/8 corpus, public letters only"
+step "1/8 corpus, all letters"
 DATA_DIR="$NEW" node scripts/buildCorpus.js
 step "2/8 letter vectors (reusing from $REUSE_FROM)"
 DATA_DIR="$NEW" EMBED_REUSE_FROM="$REUSE_FROM" node scripts/buildIndex.js
@@ -130,14 +135,14 @@ if [ "${TOP_UP:-1}" = "1" ]; then
 else
   echo "skipped (TOP_UP=0)"; DATA_DIR="$NEW" node scripts/topUpClassify.js --dry-run
 fi
-step "6/8 nothing of a non-public letter in the release"
-DATA_DIR="$NEW" node scripts/checkPublicData.js
+step "6/8 visibility as in MongoDB; nothing intern in the guest scope"
+DATA_DIR="$NEW" node scripts/checkData.js
 
 step "7/8 gold sets and retrieval eval on a test server (port $SMOKE_PORT)"
 WORK=$(mktemp -d)
 FIXTURES_DIR="$WORK" node test/buildGoldSets.js
 FIXTURES_DIR="$WORK" node test/generateQuestions.js
-DATA_DIR="$NEW" PORT="$SMOKE_PORT" LOG_DIR="$WORK" AGENT_LOG=off RATE_LIMIT_QUESTIONS=0 RATE_LIMIT_RETRIEVE=0 \
+DATA_DIR="$NEW" PORT="$SMOKE_PORT" LOG_DIR="$WORK" AGENT_LOG=off THBW_API_URL= \
   node server/server.js > "$WORK/server.log" 2>&1 &
 smoke=$!
 trap 'kill $smoke 2>/dev/null || true; rm -rf "$WORK"' EXIT
