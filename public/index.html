@@ -6,6 +6,11 @@
 <meta name="color-scheme" content="light dark" />
 <link rel="icon" href="data:," />
 <title>Recherche-Assistent – Theologenbriefwechsel</title>
+<script>
+  // The page's links are relative: without the trailing slash of
+  // /api/v1/chat/ they would point one level too high.
+  if (!location.pathname.endsWith('/') && !/\.[a-z]+$/i.test(location.pathname)) location.replace(location.pathname + '/' + location.search + location.hash);
+</script>
 <style>
   /* Tokens follow the THBW site (thbw.hadw-bw.de): Academy blue, warm grey
      page, white panels, Open Sans with Helvetica fallback. */
@@ -139,7 +144,7 @@
   .side-foot a { color: inherit; }
   .session { margin-top: 6px; overflow-wrap: anywhere; }
   .session .who { color: var(--ink-2); }
-  /* editor mode (logged in on the THBW site), visible at every width */
+  /* logged in on the THBW site: all letters, visible at every width */
   .mode-pill { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.78rem; font-weight: 600; white-space: nowrap; cursor: default; }
   .mode-pill svg.i { width: 14px; height: 14px; }
 
@@ -305,6 +310,10 @@
   .cite-card.hl { background: var(--accent-soft); }
   .cc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .cc-id { font-weight: 600; color: var(--accent); font-size: 0.9rem; }
+  .cc-id-wrap { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+  /* an intern letter (only in answers to logged-in visitors) */
+  .tag-intern { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.02em; color: var(--warn); background: var(--warn-soft); border-radius: 4px; padding: 1px 5px; }
+  .seen li .tag-intern { margin-right: 4px; }
   .cc-top svg.i { width: 14px; height: 14px; color: var(--muted); }
   .cc-who { font-size: 0.86rem; line-height: 1.35; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
   .cc-meta { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -337,6 +346,16 @@
   .seen ul { list-style: none; margin: 6px 0 0; padding: 0; columns: 2 280px; column-gap: 18px; }
   .seen li { break-inside: avoid; padding: 2px 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .seen li a { text-decoration: none; font-weight: 600; margin-right: 4px; }
+
+  /* archive-wide classify run offered for confirmation (logged-in visitors) */
+  .confirm-run { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 11px 12px 11px 14px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; }
+  .confirm-run .cr-text { flex: 1 1 260px; min-width: 0; font-size: 0.88rem; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+  .confirm-run .cr-text b { color: var(--ink); font-weight: 600; }
+  .confirm-run .cr-note { display: block; margin-top: 2px; font-size: 0.8rem; color: var(--muted); }
+  .confirm-run .cr-btn { flex: none; border: 0; border-radius: 999px; padding: 7px 14px; background: var(--accent); color: var(--accent-ink); font-size: 0.85rem; font-weight: 600; }
+  .confirm-run .cr-btn:disabled { background: var(--line); color: var(--muted); cursor: default; }
+  .confirm-run.done { border-left-color: var(--ok); }
+  .confirm-run.failed { border-left-color: var(--warn); }
 
   /* answer footer: copy, retry, status */
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 0 -8px; min-height: 30px; }
@@ -425,6 +444,7 @@
     .act:hover { background: var(--side-hover); color: var(--ink); }
     .outline button:hover span { background: var(--accent); width: 18px; }
     .send:hover:not(:disabled) { background: var(--accent-hover); }
+    .confirm-run .cr-btn:hover:not(:disabled) { background: var(--accent-hover); }
     .menu button:hover { background: var(--side-hover); }
   }
 
@@ -490,7 +510,7 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <h1 id="convTitle">Neues Gespräch</h1>
-      <span class="mode-pill" id="modePill" role="status" aria-label="Redaktionsmodus" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg><span class="mode-label">Redaktionsmodus</span></span>
+      <span class="mode-pill" id="modePill" role="status" aria-label="Angemeldet: alle Briefe" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg><span class="mode-label">Alle Briefe</span></span>
       <a class="archive-link" href="https://thbw.hadw-bw.de/" target="_blank" rel="noopener" title="Datenbank der Theologenbriefwechsel in neuem Tab">
         <span class="label">Zum Archiv</span>
         <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
@@ -588,16 +608,22 @@ const store = {
 };
 const isQuota = (err) => err && (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014);
 
-// Editor mode. The THBW website on the same origin keeps its login token in
+// Login. The THBW website on the same origin keeps its login token in
 // localStorage ("token", expiry "exp_maxTime" in seconds; its Login.js). The
-// page sends it as x-access-token; only the server decides whether it belongs
-// to an editor. Logging out on the website removes it, which ends editor
-// mode here too (other tabs hear it through the storage event).
+// page sends it as x-access-token; only the server decides whether it is
+// valid and which letters the visitor may search (logged in: all, also
+// intern; guest: the public ones). An expired token is not sent at all.
+// Logging out on the website removes it, which ends the login here too
+// (other tabs hear it through the storage event). Inside an iframe of the
+// website the page shares its origin and so its localStorage.
 function thbwToken() {
   try {
     const token = localStorage.getItem('token');
+    if (!token) return null;
     const exp = Number(localStorage.getItem('exp_maxTime'));
-    return token && !(exp && exp * 1000 <= Date.now()) ? token : null;
+    if (exp && exp * 1000 <= Date.now()) return null;
+    const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return claims && typeof claims.exp === 'number' && claims.exp * 1000 <= Date.now() ? null : token;
   } catch { return null; }
 }
 const authHeaders = () => { const t = thbwToken(); return t ? { 'x-access-token': t } : {}; };
@@ -618,7 +644,8 @@ function getConv(id) {
   const c = store.get(keyConv(id));
   if (!validConv(c)) return null;
   for (const t of c.turns) {
-    for (const k of ['steps', 'cited', 'seen', 'lists']) if (!Array.isArray(t[k])) t[k] = [];
+    for (const k of ['steps', 'cited', 'seen', 'lists', 'confirm']) if (!Array.isArray(t[k])) t[k] = [];
+    t.confirm = t.confirm.filter((o) => o && typeof o.id === 'string' && typeof o.criterion === 'string');
     t.lists = t.lists.filter((l) => l && typeof l.title === 'string' && Array.isArray(l.letters));
     if (typeof t.text !== 'string') t.text = '';
     if (!['done', 'stopped', 'error', 'running'].includes(t.status)) t.status = 'done';
@@ -746,7 +773,8 @@ const who = (s) => {
   const to = (s.recipients || []).join(', ');
   return from || to ? `${from || '?'} → ${to || '?'}` : '';
 };
-const compactSource = (s) => ({ id: String(s.id), who: who(s), date: s.dateDisplay || '', place: (s.placesSent || []).join(', '), regest: s.hasRegest && s.regest ? s.regest.slice(0, 320) : '' });
+const compactSource = (s) => ({ id: String(s.id), who: who(s), date: s.dateDisplay || '', place: (s.placesSent || []).join(', '), regest: s.hasRegest && s.regest ? s.regest.slice(0, 320) : '', ...(s.sichtbar && s.sichtbar !== 'offen' ? { intern: true } : {}) });
+const internTag = () => { const t = el('span', 'tag-intern', 'intern'); t.title = 'Interner Brief: auf der THBW-Seite nur für angemeldete Nutzer sichtbar'; return t; };
 
 const toolCount = (n) => `${n} ${n === 1 ? 'Werkzeugaufruf' : 'Werkzeugaufrufe'}`;
 
@@ -858,6 +886,7 @@ function buildTurn(turn, convIndex) {
     if (turn.status === 'error') a.appendChild(el('div', 'err-box', turn.error || 'Unbekannter Fehler.'));
     if (turn.lists.length) a.appendChild(buildLists(turn));
     if (turn.cited.length || turn.seen.length) a.appendChild(buildCites(turn));
+    for (const offer of turn.confirm || []) a.appendChild(buildConfirm(turn, offer));
     a.appendChild(buildActions(turn, view));
   };
   a.addEventListener('mouseover', (e) => {
@@ -936,6 +965,59 @@ function buildLists(turn) {
   return box;
 }
 
+// An archive-wide classify run the agent did not start: the visitor starts
+// it here, knowing how many letters it reads and about how long it takes.
+// Nothing starts without this click (server/classify.js).
+function buildConfirm(turn, offer) {
+  const box = el('div', 'confirm-run');
+  const text = el('div', 'cr-text');
+  const btn = el('button', 'cr-btn');
+  btn.type = 'button';
+  const crit = offer.criterion.length > 90 ? offer.criterion.slice(0, 89) + ' …' : offer.criterion;
+  const show = () => {
+    text.replaceChildren();
+    box.classList.toggle('done', offer.state === 'started');
+    box.classList.toggle('failed', offer.state === 'failed');
+    const head = el('b', null, offer.completes
+      ? `Fehlende ${nf.format(offer.letters)} Regesten auswerten`
+      : `Archivweite Auswertung: ${nf.format(offer.letters)} Regesten lesen`);
+    text.append(head, document.createTextNode(` · etwa ${offer.minutes === 1 ? 'eine Minute' : `${nf.format(offer.minutes)} Minuten`}`));
+    const note = el('span', 'cr-note',
+      offer.state === 'started' ? 'Gestartet. Der Fortschritt steht über dem Eingabefeld; stellen Sie die Frage danach erneut.'
+        : offer.state === 'failed' ? offer.message
+          : `Kriterium: „${crit}“. Läuft im Hintergrund weiter, auch wenn Sie die Seite schließen.`);
+    text.appendChild(note);
+    btn.hidden = offer.state === 'started';
+    btn.textContent = offer.state === 'failed' ? 'Erneut versuchen' : 'Auswertung starten';
+  };
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = 'Wird gestartet …';
+    try {
+      const res = await fetch('api/classify/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ id: offer.id }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
+      offer.state = 'started';
+      if (body.jobs) renderJobs(body.jobs);
+    } catch (err) {
+      offer.state = 'failed';
+      offer.message = String(err.message || err);
+    } finally {
+      btn.disabled = false;
+      const c = [...memory.values()].find((x) => x.turns.includes(turn));
+      if (c) persist(c);
+      show();
+    }
+  });
+  show();
+  box.append(text, btn);
+  return box;
+}
+
 function buildCites(turn) {
   const box = el('div', 'cites');
   if (turn.cited.length) {
@@ -949,7 +1031,10 @@ function buildCites(turn) {
       c.dataset.id = s.id;
       if (s.regest) c.title = s.regest;
       const top = el('span', 'cc-top');
-      top.appendChild(el('span', 'cc-id', `Brief ${s.id}`));
+      const idWrap = el('span', 'cc-id-wrap');
+      idWrap.appendChild(el('span', 'cc-id', `Brief ${s.id}`));
+      if (s.intern) idWrap.appendChild(internTag());
+      top.appendChild(idWrap);
       top.insertAdjacentHTML('beforeend', icon('ext'));
       c.appendChild(top);
       if (s.who) c.appendChild(el('span', 'cc-who', s.who));
@@ -976,7 +1061,9 @@ function buildCites(turn) {
       a.href = LETTER_URL + s.id;
       a.target = '_blank';
       a.rel = 'noopener';
-      li.append(a, document.createTextNode([s.who, s.date].filter(Boolean).join(', ')));
+      li.append(a);
+      if (s.intern) li.appendChild(internTag());
+      li.appendChild(document.createTextNode([s.who, s.date].filter(Boolean).join(', ')));
       li.title = [s.who, s.date, s.place].filter(Boolean).join(' · ');
       ul.appendChild(li);
     }
@@ -1336,20 +1423,12 @@ async function runTurn(c, turn, view) {
   let finished = false;
   view.thinking('Plane die Recherche …');
   try {
-    const send = () => fetch('api/agent/stream', {
+    const res = await fetch('api/agent/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)) }),
       signal: controller.signal,
     });
-    let res = await send();
-    // A browser's first question (or the first after a server restart) gets
-    // the device cookie with a 403 device_required; the question goes again
-    // once with it. A second refusal (cookies blocked) is shown as it is.
-    if (res.status === 403) {
-      const body = await res.clone().json().catch(() => ({}));
-      if (body.code === 'device_required') res = await send();
-    }
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
       try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
@@ -1405,7 +1484,7 @@ async function runTurn(c, turn, view) {
     if (conv === c) view.final();
     renderSidebar();
     $('live').textContent = turn.status === 'done' ? 'Antwort fertig.' : turn.status === 'stopped' ? 'Antwort abgebrochen.' : 'Fehler bei der Antwort.';
-    if (thbwToken() || session.editor) checkSession(); // a token may have expired during a long run
+    if (thbwToken() || session.user) checkSession(); // a token may have expired during a long run
   }
 }
 
@@ -1423,6 +1502,9 @@ function finalTurn(e, ms) {
     retry: Boolean(agent.citationRetry),
     ms: agent.ms || ms,
     steps: (agent.trace || []).map((t) => ({ tool: t.tool, label: t.label || t.tool, summary: t.summary, ms: t.ms, error: /^Fehler/.test(t.summary || ''), call: callText(t) })),
+    confirm: (Array.isArray(e.confirm) ? e.confirm : []).filter((o) => o && typeof o.id === 'string').map((o) => ({
+      id: o.id, letters: Number(o.letters) || 0, minutes: Number(o.minutes) || 1, criterion: String(o.criterion || ''), completes: Boolean(o.completes),
+    })),
     cited: sources.filter((s) => s.cited).map(compactSource),
     seen: sources.filter((s) => !s.cited).map(compactSource).map(({ regest, ...rest }) => rest),
     lists: (Array.isArray(e.lists) ? e.lists : []).filter((l) => l && Array.isArray(l.letters)).map((l) => ({
@@ -1489,27 +1571,37 @@ async function pollJobs() {
 }
 
 // ---------------------------------------------------------------------------
-// Editor mode on screen: a pill in the top bar and a line in the sidebar for
-// an editor; for a guest, where editor mode exists, a discreet login link.
-let session = { editorMode: false, editor: null, loggedIn: false };
+// Login on screen: a pill in the top bar and a line in the sidebar for a
+// visitor logged in on the THBW site (any role); for a guest, where login is
+// checked at all, a discreet login link. The footer says which letters the
+// answers draw on.
+let session = { login: false, user: null };
+let provider = '';
+const FOOT_GUEST = 'aus Regesten und Metadaten des öffentlichen Archivs';
+const FOOT_USER = 'aus Regesten und Metadaten aller Briefe, auch der internen';
+function renderFoot() {
+  $('foot').querySelector('.foot-long').textContent = `Antworten erzeugt ein Sprachmodell${provider ? ` (${provider})` : ''} ${session.user ? FOOT_USER : FOOT_GUEST}; sie können Fehler enthalten. Jede Brief-Nummer führt zum Originaleintrag.`;
+}
 function renderSession() {
   const box = $('session');
   const pill = $('modePill');
   box.replaceChildren();
-  pill.hidden = !session.editor;
-  if (session.editor) {
-    pill.title = `Angemeldet als ${session.editor.name} auf der THBW-Seite: archivweite Auswertungen erlaubt, kein Fragenlimit.`;
-    box.appendChild(el('span', 'who', `Angemeldet als ${session.editor.name} · Redaktionsmodus`));
-  } else if (session.editorMode && !session.loggedIn) {
-    const a = el('a', null, 'Für Redaktion: auf der THBW-Seite anmelden');
+  pill.hidden = !session.user;
+  if (session.user) {
+    pill.title = `Angemeldet als ${session.user.name} auf der THBW-Seite: Antworten berücksichtigen alle Briefe, auch die internen. Archivweite Auswertungen starten nach Ihrer Bestätigung.`;
+    box.appendChild(el('span', 'who', `Angemeldet als ${session.user.name} · alle Briefe, auch interne`));
+  } else if (session.login) {
+    const a = el('a', null, 'Auf der THBW-Seite angemeldet? Dann auch interne Briefe');
     a.href = LOGIN_URL;
+    a.target = window.top === window ? '_self' : '_top';
     box.appendChild(a);
   }
   box.hidden = !box.childNodes.length;
+  renderFoot();
 }
 async function checkSession() {
-  if (!thbwToken() && (session.editor || session.loggedIn)) {
-    session = { ...session, editor: null, loggedIn: false }; // logged out: drop the mode at once
+  if (!thbwToken() && session.user) {
+    session = { ...session, user: null }; // logged out: drop the login at once
     renderSession();
   }
   try {
@@ -1517,11 +1609,11 @@ async function checkSession() {
     if (!res.ok) return;
     const s = await res.json();
     session = {
-      editorMode: Boolean(s.editorMode),
-      editor: s.editor && typeof s.editor.name === 'string' ? { name: s.editor.name, role: String(s.editor.role || '') } : null,
-      loggedIn: Boolean(s.loggedIn),
+      login: Boolean(s.login),
+      user: s.user && typeof s.user.name === 'string' ? { name: s.user.name, role: String(s.user.role || '') } : null,
     };
     renderSession();
+    if (session.user) pollJobs();
   } catch { /* keep the last state; the server decides per request anyway */ }
 }
 window.addEventListener('storage', (e) => { if (e.key === 'token' || e.key === null) checkSession(); });
@@ -1551,14 +1643,14 @@ async function init() {
     const res = await fetch('api/health');
     if (res.ok) {
       const h = await res.json();
-      const p = PROVIDERS[h.llmProvider] || h.llmProvider;
+      const p = PROVIDERS[h.llmProvider] || (String(h.llmProvider || '').startsWith('netways') ? 'Netways Managed AI' : h.llmProvider);
       if (p) {
-        $('foot').querySelector('.foot-long').textContent = `Antworten erzeugt ein Sprachmodell (${p}) aus Regesten und Metadaten des öffentlichen Archivs; sie können Fehler enthalten. Jede Brief-Nummer führt zum Originaleintrag.`;
+        provider = p;
+        renderFoot();
         $('foot').title = `Sprachmodell: ${p}, ${h.chatModel}`;
       }
     }
   } catch { /* keep the generic note */ }
-  pollJobs();
 }
 init();
 </script>
