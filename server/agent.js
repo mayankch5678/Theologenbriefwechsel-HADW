@@ -38,6 +38,10 @@ const TOOL_MARKUP = /<｜/;
 // OpenAI SDK has already retried twice within about a second by then.
 const RATE_LIMIT_WAITS = [5, 15, 30, 45]; // 95 s in all: longer than the 60 s Netways window (measured 2026-11-13)
 const TOOL_RESULT_MAX_CHARS = 32000; // hard cap per tool message
+// Tool calls the loop runs from one model message. Qwen4 sent 30 to 40
+// list_values calls at once and used up the step limit without an answer
+// (agent eval, 2026-12-09); the rest are answered with a short refusal.
+const CALLS_PER_STEP = Number(process.env.AGENT_CALLS_PER_STEP || 8);
 const REGEST_SNIPPET = 260;
 const VOLLTEXT_MAX = 8000;
 const PAGE_MAX = 50;
@@ -988,7 +992,16 @@ export async function createAgent({ records, indices, scope = "public", mask = (
           tool_calls: msg.tool_calls.map((c, k) => ({ ...c, id: c.id || `call_${steps}_${k}` })),
           ...(msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
         });
-        for (const call of messages[messages.length - 1].tool_calls) {
+        const calls = messages[messages.length - 1].tool_calls;
+        for (const [k, call] of calls.entries()) {
+          if (k >= CALLS_PER_STEP) {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: JSON.stringify({ error: `Nicht ausgeführt: höchstens ${CALLS_PER_STEP} Werkzeugaufrufe pro Schritt (${calls.length} angefordert). Wähle die wichtigsten oder fasse sie zusammen (z.B. subject_any).` }),
+            });
+            continue;
+          }
           const name = call.function?.name;
           let args = {};
           let result;

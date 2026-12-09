@@ -149,5 +149,12 @@ const long = "Erster Abschnitt der Antwort. ".repeat(10); // > 200 chars
   const text = JSON.stringify(done || {});
   check(/Unbekannte Argumente/.test(text) && /correspondent2/.test(text), "9: unknown filter argument refused with the allowed names");
 }
+{
+  // 10. at most AGENT_CALLS_PER_STEP (8) tool calls of one message run; the rest are refused
+  const many = Array.from({ length: 12 }, (_, k) => ({ index: k, id: `m${k}`, type: "function", function: { name: "list_values", arguments: `{"field":"subject","contains":"x${k}"}` } }));
+  const { agent, client } = await agentWith([many, ["Antwort."]]);
+  const out = await agent.run("Frage");
+  check(out.trace.length === 8 && out.answer === "Antwort." && client.calls() === 2, `10: 12 calls in one message, ${out.trace.length} run, the rest refused`);
+}
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exit(failures ? 1 : 0);
