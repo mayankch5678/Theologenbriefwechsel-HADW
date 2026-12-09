@@ -18,6 +18,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createAgent } from "./agent.js";
 import { CLASSIFY_PUBLIC_MAX } from "./classify.js";
 import { streamAgent } from "./agentStream.js";
+import { sanitizeContext } from "./pageContext.js";
 import { createLlm } from "./llm.js";
 import { EMBED_PROVIDER, EMBED_MODEL, embedTexts } from "./embed.js";
 import { createReranker } from "./rerank.js";
@@ -1378,7 +1379,7 @@ const hybridSearchIn = (S) => async (query) => {
 
 app.post("/api/agent", async (req, res) => {
   try {
-    const { message, history: rawHistory } = req.body;
+    const { message, history: rawHistory, context } = req.body;
     if (!message || typeof message !== "string") {
       return res.status(400).json({ error: "Missing 'message' string in request body." });
     }
@@ -1386,7 +1387,7 @@ app.post("/api/agent", async (req, res) => {
     if (!agent) return res.status(503).json({ error: "Agent not initialised." });
     const history = sanitizeHistory(rawHistory);
     const started = Date.now();
-    const out = await agent.run(message, history);
+    const out = await agent.run(message, history, { context: sanitizeContext(context) });
     res.json({
       answer: out.answer,
       agent: {

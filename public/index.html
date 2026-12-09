@@ -17,6 +17,11 @@
   if (window.self !== window.top) {
     document.documentElement.classList.add('embedded');
     document.querySelector('meta[name="color-scheme"]').content = 'light';
+    // Side panel mode (?embed=panel): the assistant in a narrow panel next to
+    // every page of the THBW site. It talks to the site through postMessage:
+    // the site says which page is open, the panel asks the site to open a
+    // cited letter or a list in the middle (see "Side panel" in the script).
+    if (new URLSearchParams(location.search).get('embed') === 'panel') document.documentElement.classList.add('panel');
   }
 </script>
 <style>
@@ -490,6 +495,53 @@
     .foot-short { display: inline; }
     .conv-del { opacity: 1; }
   }
+  /* ---- side panel inside the THBW site (?embed=panel) ---- */
+  .only-panel, .only-panel-title { display: none; }
+  .panel .only-panel { display: grid; }
+  .panel .only-panel-title { display: flex; }
+  .panel #convTitle { display: none; }
+  .panel .topbar { height: 48px; padding: 0 6px 0 4px; gap: 2px; background: var(--panel); border-bottom-color: var(--line); }
+  .panel .topbar h1.only-panel-title { align-items: center; gap: 7px; font-size: 0.98rem; color: var(--ink); padding-left: 2px; }
+  .panel .topbar h1 .spark { display: inline-grid; color: var(--accent); }
+  .panel .topbar h1 .spark svg.i { width: 16px; height: 16px; }
+  .panel .icon-btn { width: 32px; height: 32px; color: var(--muted); }
+  .panel .mode-pill { display: inline-flex; padding: 2px 8px 2px 6px; font-size: 0.74rem; margin-right: 2px; }
+  .panel .thread { padding: 14px 14px 24px; }
+  .panel .turn { padding-bottom: 22px; }
+  .panel .q { flex-direction: column; align-items: flex-end; margin-bottom: 10px; }
+  .panel .q .bubble { font-size: 0.94rem; padding: 8px 13px; max-width: 92%; }
+  .panel .md { font-size: 0.94rem; line-height: 1.6; }
+  .panel .cite-grid { grid-template-columns: 1fr; }
+  .panel .composer-wrap { padding: 0 12px 10px; }
+  .panel .composer { flex-wrap: wrap; border-radius: 12px; padding: 6px 6px 6px 12px; }
+  .panel .composer textarea { font-size: 15px; }
+  .panel .send { width: 34px; height: 34px; }
+  .panel .foot { font-size: 0.72rem; line-height: 1.4; }
+  .panel .foot-long { display: inline; }
+  .panel .foot-short { display: none; }
+  .panel .empty { padding-top: 2vh; }
+  .panel .empty h2 { font-size: 1.15rem; }
+  .panel .empty .lead { font-size: 0.92rem; margin-bottom: 16px; }
+  .panel .featured button { padding: 9px 12px; font-size: 0.88rem; }
+  .q-ctx { display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--muted); margin-bottom: 5px; max-width: 92%; }
+  .q-ctx svg.i { width: 13px; height: 13px; }
+  .q-ctx span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* the page open next to the panel, as a chip in the input; × asks about the whole archive */
+  .ctx-chip { flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: 6px; margin: 2px 0 2px -6px; padding: 3px 4px 3px 8px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 0.8rem; line-height: 1.35; }
+  .ctx-chip svg.i { width: 14px; height: 14px; }
+  .ctx-chip .cc-label { flex: none; font-weight: 600; }
+  .ctx-chip .cc-sub { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctx-chip button { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 5px; background: none; color: var(--muted); }
+  .ctx-chip button svg.i { width: 13px; height: 13px; }
+  /* a cited letter that is open in the middle right now */
+  .md a.ref.here::after, .cite-card.here .cc-id::after { content: " · in der Mitte"; font-weight: 400; font-size: 0.78em; color: var(--muted); }
+  .to-list { display: inline-flex; align-items: center; gap: 7px; justify-self: start; border: 1px solid var(--accent); border-radius: 7px; background: var(--panel); color: var(--accent); padding: 5px 11px; font-size: 0.84rem; font-weight: 600; }
+  .to-list svg.i { width: 15px; height: 15px; }
+  .to-list.here::after { content: "· in der Mitte"; font-weight: 400; color: var(--muted); }
+  @media (hover: hover) {
+    .ctx-chip button:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--ink); }
+    .to-list:hover { background: var(--accent-soft); }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.001ms !important; transition: none !important; }
   }
@@ -520,13 +572,20 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <h1 id="convTitle">Neues Gespräch</h1>
+      <h1 class="only-panel-title" id="panelTitle"><span class="spark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/></svg></span>KI-Assistent</h1>
       <span class="mode-pill" id="modePill" role="status" aria-label="Angemeldet: alle Briefe" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg><span class="mode-label">Alle Briefe</span></span>
       <a class="archive-link" href="https://thbw.hadw-bw.de/" target="_blank" rel="noopener" title="Datenbank der Theologenbriefwechsel in neuem Tab">
         <span class="label">Zum Archiv</span>
         <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
       </a>
-      <button class="icon-btn only-narrow" id="newChatTop" type="button" aria-label="Neues Gespräch">
+      <button class="icon-btn only-narrow" id="newChatTop" type="button" aria-label="Neues Gespräch" title="Neues Gespräch">
         <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button class="icon-btn only-panel" id="fullPage" type="button" aria-label="Als ganze Seite öffnen" title="Als ganze Seite öffnen">
+        <svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
+      </button>
+      <button class="icon-btn only-panel" id="closePanel" type="button" aria-label="KI-Assistent schließen" title="Schließen">
+        <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </header>
 
@@ -539,6 +598,7 @@
       <div class="composer-inner">
         <div class="jobs" id="jobs" hidden></div>
         <form class="composer" id="form">
+          <div class="ctx-chip" id="ctxChip" hidden></div>
           <label class="sr-only" for="input">Frage zum Briefarchiv</label>
           <textarea id="input" rows="1" placeholder="Frage zum Briefarchiv stellen …" enterkeyhint="send" autocomplete="off"></textarea>
           <button class="send" id="send" type="submit" aria-label="Senden" title="Senden (Enter)" disabled></button>
@@ -557,7 +617,10 @@
 // browser's localStorage only. All URLs are relative so the page works
 // under a sub-path (https://thbw.hadw-bw.de/chat/).
 
-const LETTER_URL = 'https://thbw.hadw-bw.de/brief/';
+const PANEL = document.documentElement.classList.contains('panel');
+// In the side panel the site itself is the archive: same-origin links, and a
+// click opens the letter in the middle of the page instead (openInSite).
+const LETTER_URL = PANEL ? '/brief/' : 'https://thbw.hadw-bw.de/brief/';
 const LOGIN_URL = '/login';       // the THBW website's login page (same origin as /chat/)
 const HISTORY_TURNS = 3;          // question/answer pairs sent for follow-ups, as before
 const HISTORY_CHARS = 2000;       // the server keeps 700 per entry (sanitizeHistory)
@@ -578,6 +641,13 @@ const ICONS = {
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+  brief: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/>',
+  ort: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  sache: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+  suche: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  archiv: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -658,6 +728,7 @@ function getConv(id) {
     t.confirm = t.confirm.filter((o) => o && typeof o.id === 'string' && typeof o.criterion === 'string');
     t.lists = t.lists.filter((l) => l && typeof l.title === 'string' && Array.isArray(l.letters));
     if (typeof t.text !== 'string') t.text = '';
+    if (t.ctx !== undefined && t.ctx !== null && !(t.ctx && typeof t.ctx.kind === 'string' && typeof t.ctx.label === 'string')) delete t.ctx;
     if (!['done', 'stopped', 'error', 'running'].includes(t.status)) t.status = 'done';
     // A turn that was still running when the page closed lost its stream.
     if (t.status === 'running') { t.status = 'stopped'; t.interrupted = true; }
@@ -783,7 +854,7 @@ const who = (s) => {
   const to = (s.recipients || []).join(', ');
   return from || to ? `${from || '?'} → ${to || '?'}` : '';
 };
-const compactSource = (s) => ({ id: String(s.id), who: who(s), date: s.dateDisplay || '', place: (s.placesSent || []).join(', '), regest: s.hasRegest && s.regest ? s.regest.slice(0, 320) : '', ...(s.sichtbar && s.sichtbar !== 'offen' ? { intern: true } : {}) });
+const compactSource = (s) => ({ id: String(s.id), who: who(s), date: s.dateDisplay || '', place: (s.placesSent || []).join(', '), regest: s.hasRegest && s.regest ? s.regest.slice(0, 320) : '', ...(s.quote ? { quote: String(s.quote).slice(0, 400) } : {}), ...(s.sichtbar && s.sichtbar !== 'offen' ? { intern: true } : {}) });
 const internTag = () => { const t = el('span', 'tag-intern', 'intern'); t.title = 'Interner Brief: auf der THBW-Seite nur für angemeldete Nutzer sichtbar'; return t; };
 
 const toolCount = (n) => `${n} ${n === 1 ? 'Werkzeugaufruf' : 'Werkzeugaufrufe'}`;
@@ -792,6 +863,14 @@ function buildTurn(turn, convIndex) {
   const root = el('section', 'turn');
   root.dataset.index = convIndex;
   const q = el('div', 'q');
+  // The page the question was asked about (side panel): null = asked without one.
+  if (turn.ctx !== undefined) {
+    const c = el('div', 'q-ctx');
+    c.innerHTML = icon(turn.ctx ? turn.ctx.kind : 'archiv');
+    c.appendChild(el('span', null, `Bezug: ${turn.ctx ? turn.ctx.label : 'ganzes Archiv'}`));
+    if (turn.ctx && turn.ctx.sub) c.title = turn.ctx.sub;
+    q.appendChild(c);
+  }
   q.appendChild(el('div', 'bubble', turn.q));
   root.appendChild(q);
   const a = el('div', 'a');
@@ -898,6 +977,7 @@ function buildTurn(turn, convIndex) {
     if (turn.cited.length || turn.seen.length) a.appendChild(buildCites(turn));
     for (const offer of turn.confirm || []) a.appendChild(buildConfirm(turn, offer));
     a.appendChild(buildActions(turn, view));
+    markHere();
   };
   a.addEventListener('mouseover', (e) => {
     const ref = e.target.closest('a.ref[data-id]');
@@ -914,7 +994,7 @@ function buildTurn(turn, convIndex) {
 // a list is first opened, so a conversation with long lists stays light.
 function buildLists(turn) {
   const box = el('div', 'lists');
-  for (const l of turn.lists) {
+  turn.lists.forEach((l, li) => {
     const det = el('details', 'full-list');
     det.dataset.kind = l.kind || 'filter';
     const sum = el('summary');
@@ -957,6 +1037,7 @@ function buildLists(turn) {
         const li = el('li');
         const link = el('a', null, `Brief ${x.id}`);
         link.href = LETTER_URL + x.id;
+        link.dataset.id = x.id;
         link.target = '_blank';
         link.rel = 'noopener';
         const main = el('span', 'fl-main');
@@ -974,7 +1055,20 @@ function buildLists(turn) {
       det.appendChild(body);
     });
     box.appendChild(det);
-  }
+    // Side panel: the whole list goes into the site's own list in the middle.
+    if (PANEL && l.letters.length) {
+      const b = el('button', 'to-list');
+      b.type = 'button';
+      b.innerHTML = `${icon('list')}<span>In der Briefliste zeigen</span>`;
+      b.title = `${l.truncated ? `Die ersten ${nf.format(l.letters.length)} von ${nf.format(l.total)}` : `Alle ${nf.format(l.letters.length)}`} als Trefferliste in der Seitenmitte`;
+      b.dataset.list = `${conv ? conv.id : 'x'}-${conv ? conv.turns.indexOf(turn) : 0}-${li}`;
+      b.addEventListener('click', () => toSite({
+        type: 'list',
+        list: { key: b.dataset.list, title: l.title, note: l.note, total: l.total, truncated: l.truncated, question: turn.q, letters: l.letters },
+      }));
+      box.appendChild(b);
+    }
+  });
   return box;
 }
 
@@ -1075,6 +1169,7 @@ function buildCites(turn) {
       const li = el('li');
       const a = el('a', null, s.id);
       a.href = LETTER_URL + s.id;
+      a.dataset.id = s.id;
       a.target = '_blank';
       a.rel = 'noopener';
       li.append(a);
@@ -1144,6 +1239,7 @@ function showConversation(c, { scroll = 'last' } = {}) {
   if (scroll === 'last' && views.length) scrollToTurn(views[views.length - 1], false);
   else scroller.scrollTop = 0;
   closeDrawer();
+  tellState();
 }
 
 function renderEmpty() {
@@ -1151,8 +1247,17 @@ function renderEmpty() {
   box.appendChild(el('h2', null, 'Recherche im Briefarchiv'));
   box.appendChild(el('p', 'lead', `Fragen Sie nach Briefen, Personen, Orten und Themen der Theologenbriefwechsel im Südwesten des Reichs (1550–1620). Der Assistent durchsucht, filtert und zählt ${session.user ? 'das gesamte Archiv einschließlich der nicht öffentlichen Briefe' : 'das öffentliche Archiv'} und belegt jede Aussage mit Brief-Nummern.`));
   const kinds = ['Einzelner Brief', 'Briefwechsel', 'Zählung über das Archiv', 'Lektüre aller Regesten'];
-  if (examples.featured.length) {
+  const pageQ = PANEL && activeCtx() ? CTX_QUESTION[activeCtx().kind] : '';
+  if (examples.featured.length || pageQ) {
     const grid = el('div', 'featured');
+    if (pageQ) {
+      const b = el('button');
+      b.type = 'button';
+      b.appendChild(el('span', 'kind', 'Zu dieser Seite'));
+      b.appendChild(document.createTextNode(pageQ));
+      b.addEventListener('click', () => ask(pageQ));
+      grid.appendChild(b);
+    }
     examples.featured.forEach((q, i) => {
       const b = el('button');
       b.type = 'button';
@@ -1310,6 +1415,19 @@ function showToast(text, actionLabel, action) {
 
 window.addEventListener('storage', (e) => {
   if (e.key === KEY_INDEX) { loadIndex(); renderSidebar(); }
+  // The same conversation changed elsewhere (the whole page /chat and the side
+  // panel of the THBW site share it): show the stored state, unless this page
+  // is answering right now. The side panel also follows a switch of the
+  // active conversation there.
+  if (running || !e.key) return;
+  if (conv && e.key === keyConv(conv.id) && e.newValue) {
+    memory.delete(conv.id);
+    const c = getConv(conv.id);
+    if (c) showConversation(c);
+  } else if (PANEL && e.key === KEY_ACTIVE) {
+    const id = store.get(KEY_ACTIVE);
+    if (typeof id === 'string' && (!conv || conv.id !== id)) { const c = getConv(id); if (c) showConversation(c); }
+  }
 });
 
 // Phone width: the sidebar is a drawer.
@@ -1373,6 +1491,7 @@ function ask(question) {
   if (!memory.has(conv.id)) memory.set(conv.id, conv);
   if (!conv.title) conv.title = question.replace(/\s+/g, ' ').slice(0, 120);
   const turn = { q: question, at: new Date().toISOString(), status: 'running', text: '', steps: [], cited: [], seen: [], lists: [], retry: false, ms: 0 };
+  if (PANEL) { const c = activeCtx(); turn.ctx = c ? { ...c } : null; }
   conv.turns.push(turn);
   persist(conv);
   if (thread.querySelector('.empty')) thread.replaceChildren();
@@ -1431,6 +1550,7 @@ async function runTurn(c, turn, view) {
   const controller = new AbortController();
   running = { controller, conv: c, turn, view };
   updateSend();
+  tellState();
   const started = performance.now();
   const timer = setInterval(() => view.tick(performance.now() - started), 1000);
   const seen = new Set();
@@ -1442,7 +1562,7 @@ async function runTurn(c, turn, view) {
     const res = await fetch('api/agent/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)) }),
+      body: JSON.stringify({ message: turn.q, history: historyFor(c, c.turns.indexOf(turn)), ...(turn.ctx ? { context: turn.ctx } : {}) }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -1501,6 +1621,7 @@ async function runTurn(c, turn, view) {
     renderSidebar();
     $('live').textContent = turn.status === 'done' ? 'Antwort fertig.' : turn.status === 'stopped' ? 'Antwort abgebrochen.' : 'Fehler bei der Antwort.';
     if (thbwToken() || session.user) checkSession(); // a token may have expired during a long run
+    tellState();
   }
 }
 
@@ -1639,6 +1760,99 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) checkSession(); })
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkSession(); });
 
 // ---------------------------------------------------------------------------
+// Side panel (?embed=panel): the assistant next to every page of the THBW
+// site. Messages go only to the parent window on this origin and are taken
+// only from it. The site tells the panel which page is open ("context"); the
+// panel asks the site to open a cited letter in the middle ("open", with the
+// regest sentence to mark), to show a complete list there ("list"), to open
+// the whole page /chat ("fullpage") or to close the panel ("close"), and
+// tells it the last question and answer for the collapsed bar on phones
+// ("state").
+const CTX_KINDS = ['brief', 'person', 'ort', 'sache', 'liste', 'suche'];
+const CTX_PLACEHOLDER = { brief: 'Frage zu diesem Brief …', person: 'Frage zu dieser Person …', ort: 'Frage zu diesem Ort …', sache: 'Frage zu diesem Schlagwort …', liste: 'Frage zu diesen Treffern …', suche: 'Frage zu diesen Treffern …' };
+const CTX_QUESTION = { brief: 'Worum geht es in diesem Brief?', person: 'Mit wem stand diese Person im Briefwechsel?', ort: 'Welche Briefe wurden hier geschrieben?', sache: 'Welche Briefe tragen dieses Schlagwort?', liste: '', suche: '' };
+const INPUT_PLACEHOLDER = input.placeholder;
+let pageCtx = null;   // the page open in the middle, as the site describes it
+let ctxOff = '';      // the context the visitor removed with ×, until the page changes
+const ctxKey = (c) => (c ? `${c.kind}|${c.id}|${c.label}` : '');
+const activeCtx = () => (pageCtx && ctxKey(pageCtx) !== ctxOff ? pageCtx : null);
+function toSite(msg) {
+  if (PANEL) window.parent.postMessage({ from: 'thbw-assistent', ...msg }, location.origin);
+}
+function cleanCtx(c) {
+  if (!c || typeof c !== 'object' || !CTX_KINDS.includes(c.kind)) return null;
+  const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+  const out = { kind: c.kind, id: str(c.id, 40), label: str(c.label, 160), sub: str(c.sub, 240) };
+  return out.label ? out : null;
+}
+function renderCtx() {
+  const chip = $('ctxChip');
+  const c = activeCtx();
+  chip.replaceChildren();
+  chip.hidden = !c;
+  input.placeholder = c ? CTX_PLACEHOLDER[c.kind] : INPUT_PLACEHOLDER;
+  if (c) {
+    chip.insertAdjacentHTML('beforeend', icon(c.kind));
+    chip.appendChild(el('span', 'cc-label', c.label));
+    if (c.sub) chip.appendChild(el('span', 'cc-sub', c.sub));
+    chip.title = `Die nächste Frage bezieht sich auf diese Seite: ${[c.label, c.sub].filter(Boolean).join(', ')}`;
+    const x = el('button');
+    x.type = 'button';
+    x.innerHTML = icon('close');
+    x.setAttribute('aria-label', 'Bezug entfernen: im ganzen Archiv fragen');
+    x.title = 'Bezug entfernen, im ganzen Archiv fragen';
+    x.addEventListener('click', () => { ctxOff = ctxKey(pageCtx); renderCtx(); input.focus(); });
+    chip.appendChild(x);
+  }
+  markHere();
+  if (!conv || !conv.turns.length) { thread.replaceChildren(); renderEmpty(); }
+}
+// Citations of the letter (or the list) open in the middle right now.
+function markHere() {
+  if (!PANEL) return;
+  thread.querySelectorAll('.here').forEach((n) => n.classList.remove('here'));
+  if (!pageCtx) return;
+  if (pageCtx.kind === 'brief') thread.querySelectorAll(`a.ref[data-id="${pageCtx.id}"], .cite-card[data-id="${pageCtx.id}"]`).forEach((n) => n.classList.add('here'));
+  if (pageCtx.kind === 'liste') thread.querySelectorAll(`.to-list[data-list="${pageCtx.id}"]`).forEach((n) => n.classList.add('here'));
+}
+// The answer as plain text, for the collapsed bar on phones.
+const plain = (md) => md.replace(/[*_`#>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+function tellState() {
+  const t = conv && conv.turns.length ? conv.turns[conv.turns.length - 1] : null;
+  toSite({ type: 'state', running: Boolean(running), q: t ? t.q.slice(0, 200) : '', a: t && t.text ? plain(t.text).slice(0, 240) : '' });
+}
+if (PANEL) {
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent || e.origin !== location.origin) return;
+    const m = e.data;
+    if (!m || m.from !== 'thbw-site') return;
+    if (m.type === 'context') {
+      const next = cleanCtx(m.context);
+      if (ctxKey(next) !== ctxKey(pageCtx)) ctxOff = '';
+      pageCtx = next;
+      renderCtx();
+    } else if (m.type === 'focus') {
+      if (!coarse) input.focus();
+    } else if (m.type === 'session') {
+      checkSession();
+    }
+  });
+  // A click on a cited letter opens it in the middle; Ctrl/Cmd-click or the
+  // middle button still open /brief/N in a new tab.
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-id]');
+    if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const row = a.closest('.turn');
+    const turn = row && conv ? conv.turns[Number(row.dataset.index)] : null;
+    const src = turn ? turn.cited.find((x) => x.id === a.dataset.id) : null;
+    toSite({ type: 'open', id: a.dataset.id, quote: (src && src.quote) || '' });
+  });
+  $('fullPage').addEventListener('click', () => toSite({ type: 'fullpage' }));
+  $('closePanel').addEventListener('click', () => toSite({ type: 'close' }));
+}
+
+// ---------------------------------------------------------------------------
 // Start: example questions, provider note, stored conversations.
 const PROVIDERS = { deepseek: 'DeepSeek', zhipu: 'Zhipu', netways: 'Netways Managed AI', 'netways-gptoss': 'Netways Managed AI' };
 async function init() {
@@ -1647,7 +1861,8 @@ async function init() {
   const c = typeof active === 'string' ? getConv(active) : null;
   showConversation(c);
   updateSend();
-  if (!coarse) input.focus();
+  if (!coarse && !PANEL) input.focus();
+  toSite({ type: 'ready' });
   checkSession();
   try {
     const res = await fetch('api/questions');
